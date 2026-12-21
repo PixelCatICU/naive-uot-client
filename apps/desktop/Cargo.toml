@@ -1,0 +1,17 @@
+[package]
+name = "naive-desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "naive-uot-client"
+path = "src/main.rs"
+
+[dependencies]
+libc = "0.2"
+naive-core = { path = "../../crates/naive-core" }
+naive-ui = { path = "../../crates/naive-ui" }
+slint = { version = "1.9", default-features = false, features = ["compat-1-2", "std", "backend-winit", "renderer-femtovg", "renderer-software"] }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
+tray-icon = "0.19"

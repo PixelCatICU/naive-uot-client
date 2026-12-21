@@ -1,0 +1,13 @@
+[package]
+name = "naive-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+naive-core = { path = "../naive-core" }
+slint = { version = "1.9", default-features = false, features = ["compat-1-2", "std"] }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
+
+[build-dependencies]
+slint-build = "1.9"

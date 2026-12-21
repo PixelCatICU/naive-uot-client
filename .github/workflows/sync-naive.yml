@@ -1,0 +1,33 @@
+name: Weekly Sync Upstream klzgrad/naiveproxy Version
+
+on:
+  schedule:
+    - cron: "0 21 * * 0" # 每周一 05:00 (UTC+8) 自动检查 klzgrad/naiveproxy 新版本
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Check & Update NAIVE_VERSION
+        run: |
+          set -euo pipefail
+          CUR="$(tr -d '[:space:]' < NAIVE_VERSION)"
+          LATEST="$(curl -fsSL https://api.github.com/repos/klzgrad/naiveproxy/releases/latest | python3 -c 'import sys,json; print(json.load(sys.stdin)["tag_name"])')"
+          echo "Current=${CUR} Latest=${LATEST}"
+          if [[ "$CUR" != "$LATEST" ]]; then
+            echo "$LATEST" > NAIVE_VERSION
+            git config user.name "github-actions[bot]"
+            git config user.email "github-actions[bot]@users.noreply.github.com"
+            git add NAIVE_VERSION
+            git commit -m "chore: sync klzgrad/naiveproxy to ${LATEST}"
+            git push origin HEAD:main
+          else
+            echo "Already synced to latest klzgrad/naiveproxy (${LATEST})."
+          fi

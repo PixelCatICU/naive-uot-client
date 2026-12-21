@@ -1,0 +1,24 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/naive-core",
+    "crates/naive-ui",
+    "apps/desktop",
+]
+exclude = [
+    "apps/android/rust",
+]
+
+[workspace.package]
+version = "1.0.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+authors = ["PixelCatICU <PixelCatICU@users.noreply.github.com>"]
+repository = "https://github.com/PixelCatICU/naive-uot-client"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
