@@ -277,7 +277,7 @@ class NaiveVpnService : VpnService() {
         return Notification.Builder(this, CHANNEL_ID)
             .setContentTitle("NaiveProxy UoT")
             .setContentText(text)
-            .setSmallIcon(android.R.drawable.ic_lock_lock)
+            .setSmallIcon(R.drawable.ic_qs_tile)
             .setContentIntent(openIntent)
             .addAction(Notification.Action.Builder(null, "关闭", stopIntent).build())
             .setOngoing(true)

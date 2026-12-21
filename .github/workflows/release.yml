@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Release version tag (e.g. v1.0.1)'
+        description: 'Release version tag (e.g. v1.0.2)'
         required: false
-        default: 'v1.0.1'
+        default: 'v1.0.2'
 
 permissions:
   contents: write
@@ -56,9 +56,10 @@ jobs:
           CLEAN_VER="${VER#v}"
           NAIVE_VER="$(tr -d '[:space:]' < NAIVE_VERSION)"
           APP_DIR="stage/NaiveProxy-UoT.app/Contents"
-          mkdir -p "${APP_DIR}/MacOS" dist
+          mkdir -p "${APP_DIR}/MacOS" "${APP_DIR}/Resources" dist
 
           cp "target/${{ matrix.target }}/release/naive-uot-client" "${APP_DIR}/MacOS/"
+          cp "assets/icons/AppIcon.icns" "${APP_DIR}/Resources/AppIcon.icns"
           URL="https://github.com/klzgrad/naiveproxy/releases/download/${NAIVE_VER}/naiveproxy-${NAIVE_VER}-${{ matrix.naive_suf }}"
           curl --retry 3 --retry-delay 5 -fsSL "$URL" -o naive.tar.xz
           mkdir -p naive_ext && tar -xJf naive.tar.xz -C naive_ext
@@ -72,6 +73,8 @@ jobs:
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
           <plist version="1.0"><dict>
             <key>CFBundleName</key><string>NaiveProxy UoT</string>
+            <key>CFBundleDisplayName</key><string>NaiveProxy UoT</string>
+            <key>CFBundleIconFile</key><string>AppIcon</string>
             <key>CFBundleIdentifier</key><string>icu.pixelcat.naiveuot</string>
             <key>CFBundleVersion</key><string>${CLEAN_VER}</string>
             <key>CFBundleShortVersionString</key><string>${CLEAN_VER}</string>
@@ -84,8 +87,13 @@ jobs:
 
           codesign --force --deep --sign - stage/NaiveProxy-UoT.app || true
           tar -czf "dist/naive-uot-client-${VER}-macos-${{ matrix.arch }}.tar.gz" -C stage NaiveProxy-UoT.app
-          hdiutil create -volname "NaiveProxy-UoT" -srcfolder stage/NaiveProxy-UoT.app -ov -format UDZO \
-            "dist/naive-uot-client-${VER}-macos-${{ matrix.arch }}.dmg" || echo "::warning::DMG creation skipped"
+
+          rm -rf dmg_stage
+          mkdir -p dmg_stage
+          cp -R stage/NaiveProxy-UoT.app dmg_stage/NaiveProxy-UoT.app
+          ln -s /Applications dmg_stage/Applications
+          hdiutil create -volname "NaiveProxy UoT" -srcfolder dmg_stage -ov -format UDZO \
+            "dist/naive-uot-client-${VER}-macos-${{ matrix.arch }}.dmg"
       - uses: actions/upload-artifact@v4
         with:
           name: macos-${{ matrix.arch }}
@@ -153,6 +161,20 @@ jobs:
           test -n "$NAIVE_BIN"
           cp "$NAIVE_BIN" stage/naive
           chmod +x stage/naive stage/naive-uot-client
+          cp assets/icons/app-icon-256.png stage/naive-uot-client.png
+          cat > stage/naive-uot-client.desktop <<'DESKTOP'
+          [Desktop Entry]
+          Type=Application
+          Name=NaiveProxy UoT
+          GenericName=NaiveProxy UoT Client
+          Comment=Cross-platform NaiveProxy + SagerNet UoT proxy client
+          Exec=naive-uot-client
+          Icon=naive-uot-client
+          Terminal=false
+          Categories=Network;Utility;
+          StartupNotify=true
+          StartupWMClass=naive-uot-client
+          DESKTOP
           tar -czf "dist/naive-uot-client-${VER}-linux-x64.tar.gz" -C stage .
       - uses: actions/upload-artifact@v4
         with:

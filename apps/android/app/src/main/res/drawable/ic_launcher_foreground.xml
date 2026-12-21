@@ -1,0 +1,101 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Geometric Security Shield (centered within 66dp adaptive safe zone) -->
+    <path
+        android:pathData="M54,26.36 C62.06,26.36 70.13,29.05 76.01,32.92 L75.17,52.74 C74.16,67.19 64.42,76.43 54,81.64 C43.58,76.43 33.84,67.19 32.83,52.74 L31.99,32.92 C37.87,29.05 45.94,26.36 54,26.36 Z"
+        android:strokeWidth="2.4"
+        android:strokeLineJoin="round">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="54"
+                android:startY="26.36"
+                android:endX="54"
+                android:endY="81.64">
+                <item android:offset="0.0" android:color="#940B1120" />
+                <item android:offset="1.0" android:color="#C70F172A" />
+            </gradient>
+        </aapt:attr>
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:type="linear"
+                android:startX="32"
+                android:startY="28"
+                android:endX="76"
+                android:endY="80">
+                <item android:offset="0.0" android:color="#FF7DD3FC" />
+                <item android:offset="0.38" android:color="#FF38BDF8" />
+                <item android:offset="0.72" android:color="#FF3B82F6" />
+                <item android:offset="1.0" android:color="#FF2563EB" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Left Pillar of Geometric "N" -->
+    <path
+        android:pathData="M44.93,41.48 L44.93,61.64"
+        android:strokeWidth="6.2"
+        android:strokeLineCap="round">
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:type="linear"
+                android:startX="44.93"
+                android:startY="38.38"
+                android:endX="44.93"
+                android:endY="64.74">
+                <item android:offset="0.0" android:color="#FF3B82F6" />
+                <item android:offset="1.0" android:color="#FF1D4ED8" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Right Pillar of Geometric "N" -->
+    <path
+        android:pathData="M63.07,41.48 L63.07,61.64"
+        android:strokeWidth="6.2"
+        android:strokeLineCap="round">
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:type="linear"
+                android:startX="63.07"
+                android:startY="38.38"
+                android:endX="63.07"
+                android:endY="64.74">
+                <item android:offset="0.0" android:color="#FF38BDF8" />
+                <item android:offset="1.0" android:color="#FF0284C7" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Subtle Ribbon Shadow Under Diagonal Beam -->
+    <path
+        android:pathData="M44.93,42.32 L63.07,62.48"
+        android:strokeColor="#730B1120"
+        android:strokeWidth="6.8"
+        android:strokeLineCap="round" />
+
+    <!-- Luminous Diagonal Tunnel Ribbon -->
+    <path
+        android:pathData="M44.93,41.48 L63.07,61.64"
+        android:strokeWidth="6.2"
+        android:strokeLineCap="round">
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:type="linear"
+                android:startX="42"
+                android:startY="38.5"
+                android:endX="66"
+                android:endY="64.5">
+                <item android:offset="0.0" android:color="#FFF0F9FF" />
+                <item android:offset="0.48" android:color="#FF7DD3FC" />
+                <item android:offset="1.0" android:color="#FF38BDF8" />
+            </gradient>
+        </aapt:attr>
+    </path>
+</vector>

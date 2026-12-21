@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Monochrome Shield Contour (Android 13+ Material You Themed Icon) -->
+    <path
+        android:pathData="M54,26.36 C62.06,26.36 70.13,29.05 76.01,32.92 L75.17,52.74 C74.16,67.19 64.42,76.43 54,81.64 C43.58,76.43 33.84,67.19 32.83,52.74 L31.99,32.92 C37.87,29.05 45.94,26.36 54,26.36 Z"
+        android:fillColor="#00000000"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="3.2"
+        android:strokeLineJoin="round" />
+
+    <!-- Monochrome Geometric "N" Glyph -->
+    <path
+        android:pathData="M44.93,61.64 L44.93,41.48 L63.07,61.64 L63.07,41.48"
+        android:fillColor="#00000000"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="6.0"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+</vector>

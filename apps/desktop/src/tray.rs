@@ -37,6 +37,9 @@ impl TrayHandles {
                 "NaiveProxy UoT Client - 已停止"
             };
             let _ = self.tray.set_tooltip(Some(tooltip));
+            if let Ok(icon) = build_tray_icon(running) {
+                let _ = self.tray.set_icon(Some(icon));
+            }
         }
         if self.last_mode.get() != Some(mode) {
             self.last_mode.set(Some(mode));
@@ -73,7 +76,7 @@ pub fn create_system_tray(initial_mode: RoutingMode) -> Result<TrayHandles, Stri
     let _ = menu.append(&PredefinedMenuItem::separator());
     let _ = menu.append(&item_quit);
 
-    let icon = build_minimal_icon()?;
+    let icon = build_tray_icon(false)?;
     let tray = TrayIconBuilder::new()
         .with_tooltip("NaiveProxy UoT Client - 已停止")
         .with_menu(Box::new(menu))
@@ -109,24 +112,203 @@ pub fn try_recv_menu_event() -> Option<MenuEvent> {
     MenuEvent::receiver().try_recv().ok()
 }
 
-fn build_minimal_icon() -> Result<Icon, String> {
-    // 16x16 crisp circular blue badge RGBA (zero external image asset dependency)
-    let size = 16usize;
-    let mut rgba = vec![0u8; size * size * 4];
-    for y in 0..size {
-        for x in 0..size {
-            let dx = x as f32 - 7.5;
-            let dy = y as f32 - 7.5;
-            let d = (dx * dx + dy * dy).sqrt();
-            let off = (y * size + x) * 4;
-            if d <= 6.8 {
-                let inner = d <= 3.2;
-                rgba[off] = if inner { 255 } else { 37 };
-                rgba[off + 1] = if inner { 255 } else { 99 };
-                rgba[off + 2] = if inner { 255 } else { 235 };
-                rgba[off + 3] = 255;
+fn build_tray_icon(running: bool) -> Result<Icon, String> {
+    let (rgba, size) = render_tray_rgba(running);
+    Icon::from_rgba(rgba, size, size).map_err(|e| e.to_string())
+}
+
+/// Renders a crisp 32x32 Retina tray icon matching the NaiveProxy UoT brand emblem
+/// using 4x4 supersampled SDF geometry. Dynamically switches its palette and corner
+/// status badge between stopped (slate/blue) and running (vibrant emerald/cyan dot).
+fn render_tray_rgba(running: bool) -> (Vec<u8>, u32) {
+    const SIZE: usize = 32;
+    const SS: usize = 4;
+    let mut rgba = vec![0u8; SIZE * SIZE * 4];
+
+    for py in 0..SIZE {
+        for px in 0..SIZE {
+            let mut acc_r = 0.0f32;
+            let mut acc_g = 0.0f32;
+            let mut acc_b = 0.0f32;
+            let mut acc_a = 0.0f32;
+
+            for sy in 0..SS {
+                for sx in 0..SS {
+                    let x = px as f32 + (sx as f32 + 0.5) / SS as f32;
+                    let y = py as f32 + (sy as f32 + 0.5) / SS as f32;
+                    let (r, g, b, a) = sample_tray_pixel(x, y, running);
+                    acc_r += r * a;
+                    acc_g += g * a;
+                    acc_b += b * a;
+                    acc_a += a;
+                }
+            }
+
+            let inv = 1.0 / (SS * SS) as f32;
+            let out_a = (acc_a * inv).clamp(0.0, 1.0);
+            let off = (py * SIZE + px) * 4;
+            if out_a > 1e-4 {
+                rgba[off] = ((acc_r * inv / out_a) * 255.0).round().clamp(0.0, 255.0) as u8;
+                rgba[off + 1] = ((acc_g * inv / out_a) * 255.0).round().clamp(0.0, 255.0) as u8;
+                rgba[off + 2] = ((acc_b * inv / out_a) * 255.0).round().clamp(0.0, 255.0) as u8;
+                rgba[off + 3] = (out_a * 255.0).round().clamp(0.0, 255.0) as u8;
             }
         }
     }
-    Icon::from_rgba(rgba, size as u32, size as u32).map_err(|e| e.to_string())
+
+    (rgba, SIZE as u32)
+}
+
+#[inline]
+fn lerp(a: f32, b: f32, t: f32) -> f32 {
+    a + (b - a) * t.clamp(0.0, 1.0)
+}
+
+#[inline]
+fn lerp_rgb(c0: [f32; 3], c1: [f32; 3], t: f32) -> [f32; 3] {
+    [
+        lerp(c0[0], c1[0], t),
+        lerp(c0[1], c1[1], t),
+        lerp(c0[2], c1[2], t),
+    ]
+}
+
+#[inline]
+fn blend_over(dst: [f32; 4], src: [f32; 4]) -> [f32; 4] {
+    let sa = src[3];
+    let da = dst[3];
+    let out_a = sa + da * (1.0 - sa);
+    if out_a <= 1e-5 {
+        return [0.0; 4];
+    }
+    [
+        (src[0] * sa + dst[0] * da * (1.0 - sa)) / out_a,
+        (src[1] * sa + dst[1] * da * (1.0 - sa)) / out_a,
+        (src[2] * sa + dst[2] * da * (1.0 - sa)) / out_a,
+        out_a,
+    ]
+}
+
+#[inline]
+fn sd_rounded_box(px: f32, py: f32, cx: f32, cy: f32, hx: f32, hy: f32, r: f32) -> f32 {
+    let qx = (px - cx).abs() - (hx - r);
+    let qy = (py - cy).abs() - (hy - r);
+    let ox = qx.max(0.0);
+    let oy = qy.max(0.0);
+    (ox * ox + oy * oy).sqrt() + qx.max(qy).min(0.0) - r
+}
+
+#[inline]
+fn sd_segment(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
+    let pax = px - ax;
+    let pay = py - ay;
+    let bax = bx - ax;
+    let bay = by - ay;
+    let h = ((pax * bax + pay * bay) / (bax * bax + bay * bay)).clamp(0.0, 1.0);
+    let dx = pax - bax * h;
+    let dy = pay - bay * h;
+    (dx * dx + dy * dy).sqrt()
+}
+
+fn sample_tray_pixel(x: f32, y: f32, running: bool) -> (f32, f32, f32, f32) {
+    let mut color = [0.0f32; 4];
+
+    // 1. Rounded squircle background matching #0f172a -> #1e3a8a palette
+    let d_box = sd_rounded_box(x, y, 16.0, 16.0, 13.8, 13.8, 6.4);
+    if d_box <= 0.0 {
+        let diag_t = ((x - 2.2) + (y - 2.2)) / 55.2;
+        let bg = if running {
+            lerp_rgb([15.0 / 255.0, 23.0 / 255.0, 42.0 / 255.0], [30.0 / 255.0, 58.0 / 255.0, 138.0 / 255.0], diag_t)
+        } else {
+            lerp_rgb([15.0 / 255.0, 23.0 / 255.0, 42.0 / 255.0], [30.0 / 255.0, 41.0 / 255.0, 68.0 / 255.0], diag_t)
+        };
+        color = [bg[0], bg[1], bg[2], 1.0];
+
+        // Crisp inner rim highlight (1.2px border)
+        if d_box > -1.35 {
+            let rim = if running {
+                lerp_rgb([56.0 / 255.0, 189.0 / 255.0, 248.0 / 255.0], [37.0 / 255.0, 99.0 / 255.0, 235.0 / 255.0], diag_t)
+            } else {
+                lerp_rgb([100.0 / 255.0, 116.0 / 255.0, 139.0 / 255.0], [59.0 / 255.0, 130.0 / 255.0, 246.0 / 255.0], diag_t)
+            };
+            color = blend_over(color, [rim[0], rim[1], rim[2], 0.72]);
+        }
+
+        // 2. Geometric "N" network emblem (matching app-icon.svg)
+        let cap_r = 2.05f32;
+        let d_left = sd_segment(x, y, 10.8, 10.0, 10.8, 22.0) - cap_r;
+        let d_right = sd_segment(x, y, 21.2, 10.0, 21.2, 22.0) - cap_r;
+        let d_diag = sd_segment(x, y, 10.8, 10.0, 21.2, 22.0) - cap_r;
+        let v_t = (y - 8.0) / 16.0;
+
+        if d_left <= 0.0 {
+            let c = if running {
+                lerp_rgb([59.0 / 255.0, 130.0 / 255.0, 246.0 / 255.0], [29.0 / 255.0, 78.0 / 255.0, 216.0 / 255.0], v_t)
+            } else {
+                lerp_rgb([100.0 / 255.0, 116.0 / 255.0, 139.0 / 255.0], [71.0 / 255.0, 85.0 / 255.0, 105.0 / 255.0], v_t)
+            };
+            color = blend_over(color, [c[0], c[1], c[2], 1.0]);
+        }
+        if d_right <= 0.0 {
+            let c = if running {
+                lerp_rgb([56.0 / 255.0, 189.0 / 255.0, 248.0 / 255.0], [2.0 / 255.0, 132.0 / 255.0, 199.0 / 255.0], v_t)
+            } else {
+                lerp_rgb([148.0 / 255.0, 163.0 / 255.0, 184.0 / 255.0], [100.0 / 255.0, 116.0 / 255.0, 139.0 / 255.0], v_t)
+            };
+            color = blend_over(color, [c[0], c[1], c[2], 1.0]);
+        }
+        // Subtle shadow beneath diagonal ribbon
+        let d_diag_sh = sd_segment(x, y - 0.8, 10.8, 10.0, 21.2, 22.0) - (cap_r + 0.55);
+        if d_diag_sh <= 0.0 && d_diag > 0.0 && (d_left <= 0.0 || d_right <= 0.0) {
+            color = blend_over(color, [11.0 / 255.0, 17.0 / 255.0, 32.0 / 255.0, 0.52]);
+        }
+        if d_diag <= 0.0 {
+            let c = if running {
+                lerp_rgb([240.0 / 255.0, 249.0 / 255.0, 1.0], [56.0 / 255.0, 189.0 / 255.0, 248.0 / 255.0], v_t)
+            } else {
+                lerp_rgb([226.0 / 255.0, 232.0 / 255.0, 240.0 / 255.0], [148.0 / 255.0, 163.0 / 255.0, 184.0 / 255.0], v_t)
+            };
+            color = blend_over(color, [c[0], c[1], c[2], 1.0]);
+        }
+    }
+
+    // 3. Dynamic corner status indicator dot (bottom-right)
+    let bx = x - 25.0;
+    let by = y - 25.0;
+    let d_dot = (bx * bx + by * by).sqrt();
+    if d_dot <= 5.4 {
+        // Dark cutout ring so indicator stays crisp against both light and dark OS bars
+        color = [11.0 / 255.0, 17.0 / 255.0, 32.0 / 255.0, 1.0];
+        if d_dot <= 3.9 {
+            let dot_t = ((bx + by + 7.8) / 15.6).clamp(0.0, 1.0);
+            let dot_rgb = if running {
+                // Vibrant emerald-cyan active dot (#34d399 -> #10b981)
+                lerp_rgb([52.0 / 255.0, 211.0 / 255.0, 153.0 / 255.0], [16.0 / 255.0, 185.0 / 255.0, 129.0 / 255.0], dot_t)
+            } else {
+                // Slate-blue standby dot (#94a3b8 -> #475569)
+                lerp_rgb([148.0 / 255.0, 163.0 / 255.0, 184.0 / 255.0], [71.0 / 255.0, 85.0 / 255.0, 105.0 / 255.0], dot_t)
+            };
+            color = [dot_rgb[0], dot_rgb[1], dot_rgb[2], 1.0];
+        }
+    }
+
+    (color[0], color[1], color[2], color[3])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retina_tray_icons_render_distinct_states() {
+        let (stopped, s1) = render_tray_rgba(false);
+        let (running, s2) = render_tray_rgba(true);
+        assert_eq!(s1, 32);
+        assert_eq!(s2, 32);
+        assert_eq!(stopped.len(), 32 * 32 * 4);
+        assert_eq!(running.len(), 32 * 32 * 4);
+        assert_ne!(stopped, running);
+        assert!(build_tray_icon(false).is_ok());
+        assert!(build_tray_icon(true).is_ok());
+    }
 }
