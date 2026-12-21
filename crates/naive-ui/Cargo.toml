@@ -6,7 +6,7 @@ license.workspace = true
 
 [dependencies]
 naive-core = { path = "../naive-core" }
-slint = { version = "1.9", default-features = false, features = ["compat-1-2", "std"] }
+slint = { version = "1.9", default-features = false, features = ["compat-1-2", "std", "renderer-femtovg", "renderer-software"] }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
 
 [build-dependencies]

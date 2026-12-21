@@ -1,7 +1,10 @@
 use crate::config::NodeConfig;
 use qrcode::{Color, QrCode};
 use serde_json::Value;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+static NODE_ID_SEQ: AtomicU64 = AtomicU64::new(0);
 
 pub fn percent_decode(input: &str) -> String {
     let bytes = input.as_bytes();
@@ -47,7 +50,8 @@ pub fn generate_node_id(idx: usize) -> String {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    format!("node-{ns:x}-{idx}")
+    let seq = NODE_ID_SEQ.fetch_add(1, Ordering::Relaxed);
+    format!("node-{ns:x}-{idx}-{seq}")
 }
 
 /// Format a NodeConfig as a shareable `naive+https://` or `naive+quic://` URI
@@ -244,17 +248,26 @@ fn parse_host_port(hostport: &str, default_port: u16) -> Result<(String, u16), S
     }
     if let Some(rest) = hp.strip_prefix('[') {
         let (host, after) = rest.split_once(']').ok_or("malformed IPv6")?;
+        if host.is_empty() {
+            return Err("empty IPv6 host".to_string());
+        }
         let port = if let Some(p) = after.strip_prefix(':') {
             p.parse::<u16>().map_err(|_| "invalid port".to_string())?
         } else {
             default_port
         };
+        if port == 0 {
+            return Err("port must be 1..=65535".to_string());
+        }
         return Ok((host.to_string(), port));
     }
     if let Some((h, p)) = hp.rsplit_once(':') {
         let port = p.parse::<u16>().map_err(|_| "invalid port".to_string())?;
         if h.is_empty() {
             return Err("empty host".to_string());
+        }
+        if port == 0 {
+            return Err("port must be 1..=65535".to_string());
         }
         Ok((h.to_string(), port))
     } else {
@@ -323,6 +336,7 @@ fn collect_json_nodes(val: &Value, out: &mut Vec<NodeConfig>) {
                     .get("server_port")
                     .or_else(|| map.get("port"))
                     .and_then(|v| v.as_u64())
+                    .filter(|&p| (1..=65535).contains(&p))
                     .unwrap_or(443) as u16;
                 let username = map.get("username").and_then(|v| v.as_str()).unwrap_or("").to_string();
                 let password = map.get("password").and_then(|v| v.as_str()).unwrap_or("").to_string();

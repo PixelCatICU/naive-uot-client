@@ -16,12 +16,16 @@ permissions:
 
 jobs:
   test-core:
-    name: Test Rust Core (naive-core)
+    name: Test & Lint Rust Core (naive-core)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
       - run: cargo test -p naive-core -- --nocapture
+      - run: cargo clippy -p naive-core --all-targets
 
   build-macos:
     name: Build macOS (${{ matrix.arch }})
@@ -42,6 +46,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
       - name: Build macOS release binary
         run: cargo build --release -p naive-desktop --target ${{ matrix.target }}
       - name: Bundle naive binary & create .app + .dmg
@@ -55,9 +60,11 @@ jobs:
 
           cp "target/${{ matrix.target }}/release/naive-uot-client" "${APP_DIR}/MacOS/"
           URL="https://github.com/klzgrad/naiveproxy/releases/download/${NAIVE_VER}/naiveproxy-${NAIVE_VER}-${{ matrix.naive_suf }}"
-          curl -fsSL "$URL" -o naive.tar.xz
+          curl --retry 3 --retry-delay 5 -fsSL "$URL" -o naive.tar.xz
           mkdir -p naive_ext && tar -xJf naive.tar.xz -C naive_ext
-          cp "$(find naive_ext -type f -name naive | head -n 1)" "${APP_DIR}/MacOS/naive"
+          NAIVE_BIN="$(find naive_ext -type f -name naive | head -n 1)"
+          test -n "$NAIVE_BIN"
+          cp "$NAIVE_BIN" "${APP_DIR}/MacOS/naive"
           chmod +x "${APP_DIR}/MacOS/naive" "${APP_DIR}/MacOS/naive-uot-client"
 
           cat > "${APP_DIR}/Info.plist" <<PLIST
@@ -75,9 +82,10 @@ jobs:
           </dict></plist>
           PLIST
 
+          codesign --force --deep --sign - stage/NaiveProxy-UoT.app || true
           tar -czf "dist/naive-uot-client-${VER}-macos-${{ matrix.arch }}.tar.gz" -C stage NaiveProxy-UoT.app
           hdiutil create -volname "NaiveProxy-UoT" -srcfolder stage/NaiveProxy-UoT.app -ov -format UDZO \
-            "dist/naive-uot-client-${VER}-macos-${{ matrix.arch }}.dmg" || true
+            "dist/naive-uot-client-${VER}-macos-${{ matrix.arch }}.dmg" || echo "::warning::DMG creation skipped"
       - uses: actions/upload-artifact@v4
         with:
           name: macos-${{ matrix.arch }}
@@ -92,6 +100,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@v2
       - name: Build Windows release binary
         run: cargo build --release -p naive-desktop --target x86_64-pc-windows-msvc
       - name: Bundle naive.exe & create portable zip
@@ -104,9 +113,10 @@ jobs:
           New-Item -ItemType Directory -Force -Path stage, dist | Out-Null
           Copy-Item target/x86_64-pc-windows-msvc/release/naive-uot-client.exe stage/
           $url = "https://github.com/klzgrad/naiveproxy/releases/download/$naiveVer/naiveproxy-$naiveVer-win-x64.zip"
-          Invoke-WebRequest -Uri $url -OutFile naive.zip
+          curl.exe --retry 3 --retry-delay 5 -fsSL "$url" -o naive.zip
           Expand-Archive -Path naive.zip -DestinationPath naive_ext -Force
           $naiveExe = Get-ChildItem -Path naive_ext -Recurse -Filter "naive.exe" | Select-Object -First 1
+          if (-not $naiveExe) { throw "naive.exe not found in archive" }
           Copy-Item $naiveExe.FullName stage/naive.exe
           Compress-Archive -Path stage/* -DestinationPath "dist/naive-uot-client-$ver-windows-x64.zip" -Force
       - uses: actions/upload-artifact@v4
@@ -127,6 +137,7 @@ jobs:
             libxkbcommon-dev libwayland-dev libgl1-mesa-dev libfontconfig1-dev \
             libgtk-3-dev libayatana-appindicator3-dev libxdo-dev pkg-config
       - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
       - name: Build Linux release binary
         run: cargo build --release -p naive-desktop
       - name: Bundle naive & package tar.gz
@@ -136,9 +147,11 @@ jobs:
           NAIVE_VER="$(tr -d '[:space:]' < NAIVE_VERSION)"
           mkdir -p stage dist
           cp target/release/naive-uot-client stage/
-          curl -fsSL "https://github.com/klzgrad/naiveproxy/releases/download/${NAIVE_VER}/naiveproxy-${NAIVE_VER}-linux-x64.tar.xz" -o naive.tar.xz
+          curl --retry 3 --retry-delay 5 -fsSL "https://github.com/klzgrad/naiveproxy/releases/download/${NAIVE_VER}/naiveproxy-${NAIVE_VER}-linux-x64.tar.xz" -o naive.tar.xz
           mkdir -p naive_ext && tar -xJf naive.tar.xz -C naive_ext
-          cp "$(find naive_ext -type f -name naive | head -n 1)" stage/naive
+          NAIVE_BIN="$(find naive_ext -type f -name naive | head -n 1)"
+          test -n "$NAIVE_BIN"
+          cp "$NAIVE_BIN" stage/naive
           chmod +x stage/naive stage/naive-uot-client
           tar -czf "dist/naive-uot-client-${VER}-linux-x64.tar.gz" -C stage .
       - uses: actions/upload-artifact@v4
@@ -159,6 +172,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "apps/android/rust -> target"
       - name: Install NDK & cargo-ndk
         run: |
           set -euo pipefail
@@ -173,6 +189,7 @@ jobs:
       - name: Build Rust libnaive_android.so for all ABIs
         working-directory: apps/android/rust
         run: |
+          set -euo pipefail
           cargo ndk --platform 26 -t arm64-v8a -t armeabi-v7a -t x86_64 -o ../app/src/main/jniLibs build --release
       - name: Bundle official klzgrad/naiveproxy libnaive.so per ABI
         run: |
@@ -181,8 +198,9 @@ jobs:
           for abi in arm64-v8a armeabi-v7a x86_64; do
             mkdir -p "apps/android/app/src/main/jniLibs/${abi}"
             URL="https://github.com/klzgrad/naiveproxy/releases/download/${NAIVE_VER}/naiveproxy-plugin-${NAIVE_VER}-${abi}.apk"
-            curl -fsSL "$URL" -o "plugin-${abi}.apk"
+            curl --retry 3 --retry-delay 5 -fsSL "$URL" -o "plugin-${abi}.apk"
             unzip -p "plugin-${abi}.apk" "lib/${abi}/libnaive.so" > "apps/android/app/src/main/jniLibs/${abi}/libnaive.so"
+            test -s "apps/android/app/src/main/jniLibs/${abi}/libnaive.so"
             chmod 755 "apps/android/app/src/main/jniLibs/${abi}/libnaive.so"
           done
           ls -lh apps/android/app/src/main/jniLibs/*/
@@ -193,12 +211,21 @@ jobs:
       - name: Assemble Android APKs
         working-directory: apps/android
         run: |
+          set -euo pipefail
+          shopt -s nullglob
           gradle assembleRelease
           VER="${{ github.event.inputs.version || github.ref_name }}"
           mkdir -p ../../dist
-          for apk in app/build/outputs/apk/release/*.apk; do
+          apks=(app/build/outputs/apk/release/*.apk)
+          if [ "${#apks[@]}" -eq 0 ]; then
+            echo "ERROR: no release APKs produced" >&2
+            exit 1
+          fi
+          for apk in "${apks[@]}"; do
             base="$(basename "$apk" .apk)"
-            cp "$apk" "../../dist/naive-uot-client-${VER}-android-${base#app-}.apk"
+            abi="${base#app-}"
+            abi="${abi%-release}"
+            cp "$apk" "../../dist/naive-uot-client-${VER}-android-${abi}.apk"
           done
           ls -lh ../../dist/
       - uses: actions/upload-artifact@v4
@@ -219,7 +246,11 @@ jobs:
       - name: Generate SHA256SUMS
         working-directory: all-dist
         run: |
-          sha256sum * > SHA256SUMS
+          set -euo pipefail
+          rm -f SHA256SUMS
+          find . -maxdepth 1 -type f ! -name SHA256SUMS -printf '%f\n' | sort | xargs sha256sum > ../SHA256SUMS
+          mv ../SHA256SUMS ./SHA256SUMS
+          cat SHA256SUMS
           ls -lh
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2

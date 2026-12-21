@@ -13,5 +13,5 @@ libc = "0.2"
 naive-core = { path = "../../crates/naive-core" }
 naive-ui = { path = "../../crates/naive-ui" }
 slint = { version = "1.9", default-features = false, features = ["compat-1-2", "std", "backend-winit", "renderer-femtovg", "renderer-software"] }
-tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "signal"] }
 tray-icon = "0.19"

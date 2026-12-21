@@ -72,6 +72,11 @@ impl DomainMatcher {
         if line.is_empty() || line.starts_with('#') || line.starts_with('!') || line.starts_with('[') {
             return false;
         }
+        // Ignore AdBlock cosmetic/element-hiding rules (`example.com##.ad`, `#@#`, `#?#`)
+        // BEFORE stripping `#` comments so we never accidentally block the whole host domain!
+        if line.contains("##") || line.contains("#@#") || line.contains("#?#") {
+            return false;
+        }
         // Strip inline comments
         let line = line.split('#').next().unwrap_or(line).trim();
         if line.is_empty() {
@@ -113,7 +118,7 @@ impl DomainMatcher {
         // AdBlock / GFWList format: ||example.com^ or ||example.com
         if let Some(rest) = line.strip_prefix("||") {
             let dom = rest
-                .split(|c| c == '^' || c == '/' || c == '$' || c == ':')
+                .split(['^', '/', '$', ':'])
                 .next()
                 .unwrap_or("");
             if is_domain_like(dom) {
@@ -235,17 +240,14 @@ fn is_domain_like(s: &str) -> bool {
 /// Detect and decode pure Base64 GFWList payloads (`[AutoProxy ...]` when decoded).
 fn maybe_decode_base64_gfwlist(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.contains('.') || trimmed.contains(':') || trimmed.contains('/') {
-        // Note: base64 may contain '/', so only short-circuit if it has spaces or '.' or ':'
-        if trimmed.contains('.') || trimmed.contains(':') || trimmed.contains(' ') {
-            return None;
-        }
+    if trimmed.is_empty() || trimmed.contains('.') || trimmed.contains(':') || trimmed.contains(' ') {
+        return None;
     }
     let compact: Vec<u8> = trimmed
         .bytes()
         .filter(|b| !b.is_ascii_whitespace())
         .collect();
-    if compact.len() < 16 || compact.len() % 4 != 0 {
+    if compact.len() < 16 || !compact.len().is_multiple_of(4) {
         return None;
     }
     let decoded = base64_decode(&compact)?;

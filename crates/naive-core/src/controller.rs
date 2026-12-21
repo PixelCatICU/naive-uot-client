@@ -3,7 +3,7 @@
 use crate::config::{AppConfig, RoutingMode};
 use crate::dns::wire::{build_query, QTYPE_A};
 use crate::dns::SplitDnsService;
-use crate::inbound::mixed::serve_mixed;
+use crate::inbound::mixed::serve_mixed_listener;
 use crate::inbound::tun_stack::run_tun_stack;
 use crate::inbound::{RouterContext, TrafficStats, UpstreamManager};
 use crate::log_buf::{LogCategory, LogStore};
@@ -13,12 +13,15 @@ use crate::socks5::{dial_direct_tcp, socks5_connect, TargetAddr};
 use crate::uot::UotConn;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
-use std::sync::{Arc, RwLock};
-use std::time::{Duration, Instant};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex as StdMutex, RwLock};
+use std::time::{Duration, Instant, SystemTime};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::sync::{mpsc, Mutex};
+use tokio::net::TcpListener;
+use tokio::sync::{mpsc, Mutex as AsyncMutex};
 use tokio::task::JoinHandle;
+
+pub type TunChannels = (mpsc::Receiver<Vec<u8>>, mpsc::Sender<Vec<u8>>);
 
 #[derive(Debug, Clone, Default)]
 pub struct ProbeItem {
@@ -49,10 +52,19 @@ pub struct RuntimeSnapshot {
     pub rules: RuleStats,
 }
 
+#[derive(Default)]
+struct CachedVersion {
+    path: Option<PathBuf>,
+    mtime: Option<SystemTime>,
+    version: String,
+    initialized: bool,
+}
+
 struct RunningSession {
     naive: NaiveProcess,
     ctx: Arc<RouterContext>,
     tasks: Vec<JoinHandle<()>>,
+    server_ips: Vec<IpAddr>,
 }
 
 pub struct EngineController {
@@ -60,8 +72,13 @@ pub struct EngineController {
     rules_dir: PathBuf,
     config: Arc<RwLock<AppConfig>>,
     logs: LogStore,
-    session: Arc<Mutex<Option<RunningSession>>>,
+    /// Synchronous mutex (never held across `.await`) for live status & rule hot-reloads.
+    session: Arc<StdMutex<Option<RunningSession>>>,
+    /// Async mutex serializing `start_with_tun` and `stop` to prevent concurrent start/stop races.
+    lifecycle: Arc<AsyncMutex<()>>,
     last_rule_stats: Arc<RwLock<RuleStats>>,
+    version_cache: Arc<StdMutex<CachedVersion>>,
+    probe_seq: AtomicU64,
 }
 
 impl EngineController {
@@ -75,8 +92,11 @@ impl EngineController {
             rules_dir,
             config: Arc::new(RwLock::new(cfg)),
             logs: LogStore::new(400),
-            session: Arc::new(Mutex::new(None)),
+            session: Arc::new(StdMutex::new(None)),
+            lifecycle: Arc::new(AsyncMutex::new(())),
             last_rule_stats: Arc::new(RwLock::new(initial_stats)),
+            version_cache: Arc::new(StdMutex::new(CachedVersion::default())),
+            probe_seq: AtomicU64::new(1),
         })
     }
 
@@ -105,59 +125,82 @@ impl EngineController {
 
     pub fn set_routing_mode_live(&self, mode: RoutingMode) -> Result<(), String> {
         let cfg = self.update_config(|c| c.routing_mode = mode)?;
-        if let Ok(guard) = self.session.try_lock() {
-            if let Some(ref sess) = *guard {
-                let mut rules = sess.ctx.rules.write().unwrap();
-                *rules = RuleEngine::build(&cfg, &self.rules_dir, &[]);
-                *self.last_rule_stats.write().unwrap() = rules.stats();
-                self.logs.push(
-                    LogCategory::Router,
-                    format!("分流模式已热切换为: {}", mode.as_str()),
-                );
-            }
+        let guard = self.session.lock().unwrap();
+        if let Some(ref sess) = *guard {
+            let new_engine = RuleEngine::build(&cfg, &self.rules_dir, &sess.server_ips);
+            let stats = new_engine.stats();
+            *sess.ctx.rules.write().unwrap() = new_engine;
+            sess.ctx.dns.clear_cache();
+            *self.last_rule_stats.write().unwrap() = stats;
+            self.logs.push(
+                LogCategory::Router,
+                format!("分流模式已热切换为: {}", mode.as_str()),
+            );
         }
         Ok(())
     }
 
     pub fn reload_rules_live(&self) -> RuleStats {
         let cfg = self.config();
-        let new_engine = RuleEngine::build(&cfg, &self.rules_dir, &[]);
+        let guard = self.session.lock().unwrap();
+        let server_ips = guard
+            .as_ref()
+            .map(|s| s.server_ips.as_slice())
+            .unwrap_or(&[]);
+        let new_engine = RuleEngine::build(&cfg, &self.rules_dir, server_ips);
         let stats = new_engine.stats();
         *self.last_rule_stats.write().unwrap() = stats.clone();
-        if let Ok(guard) = self.session.try_lock() {
-            if let Some(ref sess) = *guard {
-                let mut rules = sess.ctx.rules.write().unwrap();
-                *rules = new_engine;
-                self.logs.push(
-                    LogCategory::Router,
-                    format!(
-                        "规则热重载完成：chinalist={}, chnroute={}/{}, gfwlist={}, adblock={}",
-                        stats.chinalist_domains,
-                        stats.chnroute_v4,
-                        stats.chnroute_v6,
-                        stats.gfwlist_domains,
-                        stats.adblock_domains
-                    ),
-                );
-            }
+        if let Some(ref sess) = *guard {
+            *sess.ctx.rules.write().unwrap() = new_engine;
+            sess.ctx.dns.clear_cache();
+            self.logs.push(
+                LogCategory::Router,
+                format!(
+                    "规则热重载完成：chinalist={}, chnroute={}/{}, gfwlist={}, adblock={}",
+                    stats.chinalist_domains,
+                    stats.chnroute_v4,
+                    stats.chnroute_v6,
+                    stats.gfwlist_domains,
+                    stats.adblock_domains
+                ),
+            );
         }
         stats
     }
 
+    /// Query `naive --version` with path+mtime caching so 1.5s UI snapshot ticks never respawn `naive`.
     pub fn naive_version(&self) -> String {
         let cfg = self.config();
-        match locate_naive_binary(&cfg.naive_bin_path, &self.data_dir) {
-            Some(p) => query_naive_version(&p),
-            None => "未安装".to_string(),
+        let located = locate_naive_binary(&cfg.naive_bin_path, &self.data_dir);
+        let mtime = located
+            .as_ref()
+            .and_then(|p| std::fs::metadata(p).ok())
+            .and_then(|m| m.modified().ok());
+
+        {
+            let cache = self.version_cache.lock().unwrap();
+            if cache.initialized && cache.path == located && cache.mtime == mtime {
+                return cache.version.clone();
+            }
         }
+
+        let ver = match located {
+            Some(ref p) => query_naive_version(p),
+            None => "未安装".to_string(),
+        };
+
+        let mut cache = self.version_cache.lock().unwrap();
+        cache.path = located;
+        cache.mtime = mtime;
+        cache.version = ver.clone();
+        cache.initialized = true;
+        ver
     }
 
     /// Start naive core + mixed proxy + optional TUN packet channels (for Android VpnService or Desktop TUN).
-    pub async fn start_with_tun(
-        &self,
-        tun_channels: Option<(mpsc::Receiver<Vec<u8>>, mpsc::Sender<Vec<u8>>)>,
-    ) -> Result<(), String> {
-        self.stop().await;
+    pub async fn start_with_tun(&self, tun_channels: Option<TunChannels>) -> Result<(), String> {
+        let _life = self.lifecycle.lock().await;
+        self.stop_locked().await;
 
         let cfg = self.config();
         let primary = cfg
@@ -169,17 +212,28 @@ impl EngineController {
         let bin_path = locate_naive_binary(&cfg.naive_bin_path, &self.data_dir)
             .ok_or_else(|| "未找到 naive 内核二进制，请先在「自动更新」中下载或检查安装包".to_string())?;
 
-        // Pre-resolve proxy server IPs for anti-loop bypass
+        // Pre-bind local mixed proxy listener before spawning naive so port conflicts fail fast
+        let bind_host = if cfg.allow_lan { "0.0.0.0" } else { "127.0.0.1" };
+        let mixed_addr = format!("{bind_host}:{}", cfg.mixed_port);
+        let mixed_listener = TcpListener::bind(&mixed_addr)
+            .await
+            .map_err(|e| format!("本地混合代理端口 {mixed_addr} 绑定失败: {e}"))?;
+
+        // Pre-resolve proxy server IPs for anti-loop bypass (preserved across live mode switches!)
         let mut server_ips = Vec::new();
         if let Ok(addrs) = tokio::net::lookup_host((primary.server.as_str(), primary.port)).await {
             for sa in addrs {
-                server_ips.push(sa.ip());
+                if !server_ips.contains(&sa.ip()) {
+                    server_ips.push(sa.ip());
+                }
             }
         }
         if let Some(ref b) = backup {
             if let Ok(addrs) = tokio::net::lookup_host((b.server.as_str(), b.port)).await {
                 for sa in addrs {
-                    server_ips.push(sa.ip());
+                    if !server_ips.contains(&sa.ip()) {
+                        server_ips.push(sa.ip());
+                    }
                 }
             }
         }
@@ -231,11 +285,9 @@ impl EngineController {
             so_mark: 0,
         });
 
-        let bind_host = if cfg.allow_lan { "0.0.0.0" } else { "127.0.0.1" };
-        let mixed_addr = format!("{bind_host}:{}", cfg.mixed_port);
         let mixed_ctx = ctx.clone();
         tasks.push(tokio::spawn(async move {
-            if let Err(e) = serve_mixed(mixed_ctx.clone(), mixed_addr).await {
+            if let Err(e) = serve_mixed_listener(mixed_ctx.clone(), mixed_listener).await {
                 mixed_ctx
                     .logs
                     .push(LogCategory::Router, format!("Mixed proxy error: {e}"));
@@ -249,7 +301,12 @@ impl EngineController {
             }));
         }
 
-        *self.session.lock().await = Some(RunningSession { naive, ctx, tasks });
+        *self.session.lock().unwrap() = Some(RunningSession {
+            naive,
+            ctx,
+            tasks,
+            server_ips,
+        });
         let _ = self.update_config(|c| c.enabled = true);
         self.logs.push(
             LogCategory::Router,
@@ -263,10 +320,19 @@ impl EngineController {
     }
 
     pub async fn stop(&self) {
-        let prev = self.session.lock().await.take();
+        let _life = self.lifecycle.lock().await;
+        self.stop_locked().await;
+    }
+
+    async fn stop_locked(&self) {
+        let prev = self.session.lock().unwrap().take();
         if let Some(sess) = prev {
-            for t in sess.tasks {
+            for t in &sess.tasks {
                 t.abort();
+            }
+            // Deterministically await aborted tasks so listeners and TUN channels drop before returning
+            for t in sess.tasks {
+                let _ = tokio::time::timeout(Duration::from_secs(2), t).await;
             }
             sess.naive.stop().await;
             self.logs.push(LogCategory::Router, "代理服务已彻底停止");
@@ -275,10 +341,36 @@ impl EngineController {
     }
 
     pub fn is_running_sync(&self) -> bool {
+        self.session.lock().unwrap().is_some()
+    }
+
+    /// Inspect live routing decision using the active session's `RuleEngine` (preserving `server_ips`).
+    pub fn decide_live(
+        &self,
+        dst_domain: Option<&str>,
+        dst_ip: Option<IpAddr>,
+        is_udp: bool,
+        dst_port: u16,
+    ) -> Option<crate::router::Action> {
+        let guard = self.session.lock().unwrap();
+        let sess = guard.as_ref()?;
+        let action = sess
+            .ctx
+            .rules
+            .read()
+            .unwrap()
+            .decide(dst_domain, dst_ip, is_udp, dst_port);
+        Some(action)
+    }
+
+    /// Return the resolved proxy server IPs preserved by the active session for anti-loop bypass.
+    pub fn live_server_ips(&self) -> Vec<IpAddr> {
         self.session
-            .try_lock()
-            .map(|g| g.is_some())
-            .unwrap_or(false)
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|s| s.server_ips.clone())
+            .unwrap_or_default()
     }
 
     pub fn snapshot(&self) -> RuntimeSnapshot {
@@ -290,22 +382,21 @@ impl EngineController {
         let naive_ver = self.naive_version();
         let rules = self.last_rule_stats.read().unwrap().clone();
 
-        if let Ok(mut guard) = self.session.try_lock() {
-            if let Some(ref mut sess) = *guard {
-                return RuntimeSnapshot {
-                    running: true,
-                    naive_running: sess.naive.is_running(),
-                    active_node_label: active_label,
-                    using_backup: sess.ctx.upstream.is_using_backup(),
-                    naive_version: naive_ver,
-                    tx_bytes: sess.ctx.stats.tx_bytes.load(Ordering::Relaxed),
-                    rx_bytes: sess.ctx.stats.rx_bytes.load(Ordering::Relaxed),
-                    active_tcp: sess.ctx.stats.active_tcp.load(Ordering::Relaxed),
-                    active_udp: sess.ctx.stats.active_udp.load(Ordering::Relaxed),
-                    uptime_secs: sess.ctx.stats.start_time.elapsed().as_secs(),
-                    rules,
-                };
-            }
+        let mut guard = self.session.lock().unwrap();
+        if let Some(ref mut sess) = *guard {
+            return RuntimeSnapshot {
+                running: true,
+                naive_running: sess.naive.is_running(),
+                active_node_label: active_label,
+                using_backup: sess.ctx.upstream.is_using_backup(),
+                naive_version: naive_ver,
+                tx_bytes: sess.ctx.stats.tx_bytes.load(Ordering::Relaxed),
+                rx_bytes: sess.ctx.stats.rx_bytes.load(Ordering::Relaxed),
+                active_tcp: sess.ctx.stats.active_tcp.load(Ordering::Relaxed),
+                active_udp: sess.ctx.stats.active_udp.load(Ordering::Relaxed),
+                uptime_secs: sess.ctx.stats.start_time.elapsed().as_secs(),
+                rules,
+            };
         }
 
         RuntimeSnapshot {
@@ -321,7 +412,7 @@ impl EngineController {
 
     pub async fn probe_connectivity(&self) -> ProbeReport {
         let (socks_addr, uot_ver) = {
-            let guard = self.session.lock().await;
+            let guard = self.session.lock().unwrap();
             match &*guard {
                 Some(sess) => (sess.ctx.upstream.active_socks(), sess.ctx.cfg.uot_version),
                 None => {
@@ -343,7 +434,7 @@ impl EngineController {
         }
     }
 
-    /// Test a specific node's real latency (spawns an ephemeral naive process on a temporary port if not active).
+    /// Test a specific node's real latency (spawns an ephemeral naive process on a free ephemeral port if not active).
     pub async fn test_node_latency(&self, node_id: &str) -> ProbeItem {
         let cfg = self.config();
         let Some(node) = cfg.nodes.iter().find(|n| n.id == node_id).cloned() else {
@@ -369,10 +460,35 @@ impl EngineController {
             };
         };
 
+        let probe_port = match allocate_ephemeral_port() {
+            Ok(p) => p,
+            Err(e) => {
+                return ProbeItem {
+                    ok: false,
+                    latency_ms: 0,
+                    detail: format!("分配临时测速端口失败: {e}"),
+                }
+            }
+        };
+
         let mut tmp_cfg = cfg.clone();
-        tmp_cfg.primary_socks_port = 19188;
-        let tmp_dir = self.data_dir.join("run_probe");
-        let proc = match NaiveProcess::start(&bin_path, &tmp_cfg, &node, None, &tmp_dir, self.logs.clone()).await {
+        tmp_cfg.primary_socks_port = probe_port;
+        let seq = self.probe_seq.fetch_add(1, Ordering::Relaxed);
+        let tmp_dir = self
+            .data_dir
+            .join(format!("run_probe_{}_{}", std::process::id(), seq));
+        let _dir_guard = ProbeDirGuard(tmp_dir.clone());
+
+        let mut proc = match NaiveProcess::start(
+            &bin_path,
+            &tmp_cfg,
+            &node,
+            None,
+            &tmp_dir,
+            self.logs.clone(),
+        )
+        .await
+        {
             Ok(p) => p,
             Err(e) => {
                 return ProbeItem {
@@ -382,12 +498,45 @@ impl EngineController {
                 }
             }
         };
-        tokio::time::sleep(Duration::from_millis(600)).await;
-        let res = probe_socks_tcp("127.0.0.1:19188").await;
+
+        let socks_addr = format!("127.0.0.1:{probe_port}");
+        let ready_deadline = Instant::now() + Duration::from_millis(2500);
+        let mut ready = false;
+        while Instant::now() < ready_deadline {
+            if !proc.is_running() {
+                break;
+            }
+            if tokio::net::TcpStream::connect(&socks_addr).await.is_ok() {
+                ready = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+
+        let res = if ready {
+            probe_socks_tcp(&socks_addr).await
+        } else {
+            ProbeItem {
+                ok: false,
+                latency_ms: 0,
+                detail: "临时 naive 测速进程启动失败或超时".to_string(),
+            }
+        };
         proc.stop().await;
-        let _ = std::fs::remove_dir_all(&tmp_dir);
         res
     }
+}
+
+struct ProbeDirGuard(PathBuf);
+impl Drop for ProbeDirGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn allocate_ephemeral_port() -> std::io::Result<u16> {
+    let l = std::net::TcpListener::bind("127.0.0.1:0")?;
+    Ok(l.local_addr()?.port())
 }
 
 async fn probe_direct_cn() -> ProbeItem {
@@ -412,9 +561,16 @@ async fn probe_socks_tcp(socks: &str) -> ProbeItem {
     let target = TargetAddr::Domain("www.gstatic.com".to_string(), 80);
     match socks5_connect(socks, &target, Duration::from_secs(6)).await {
         Ok(mut stream) => {
-            let _ = stream
+            if let Err(e) = stream
                 .write_all(b"HEAD /generate_204 HTTP/1.1\r\nHost: www.gstatic.com\r\nConnection: close\r\n\r\n")
-                .await;
+                .await
+            {
+                return ProbeItem {
+                    ok: false,
+                    latency_ms: 0,
+                    detail: format!("请求写入失败: {e}"),
+                };
+            }
             let mut buf = [0u8; 64];
             let ok = tokio::time::timeout(Duration::from_secs(4), stream.read(&mut buf))
                 .await
@@ -422,8 +578,12 @@ async fn probe_socks_tcp(socks: &str) -> ProbeItem {
                 .unwrap_or(false);
             ProbeItem {
                 ok,
-                latency_ms: t0.elapsed().as_millis() as u64,
-                detail: "www.gstatic.com:80".to_string(),
+                latency_ms: if ok { t0.elapsed().as_millis() as u64 } else { 0 },
+                detail: if ok {
+                    "www.gstatic.com:80".to_string()
+                } else {
+                    "HTTP 响应超时或关闭".to_string()
+                },
             }
         }
         Err(e) => ProbeItem {
@@ -483,5 +643,129 @@ async fn probe_proxy_uot(socks: &str, uot_ver: u8) -> ProbeItem {
             latency_ms: 0,
             detail: "UoT 探测超时".to_string(),
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::router::Action;
+
+    #[tokio::test]
+    async fn test_live_mode_switch_preserves_resolved_public_server_ips() {
+        let dir = std::env::temp_dir().join(format!(
+            "naive_ctrl_srvip_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let ctrl = EngineController::new(dir.clone());
+        let cfg = ctrl.config();
+        let resolved_proxy_ip = IpAddr::V4(Ipv4Addr::new(198, 51, 100, 77));
+        let other_public_ip = IpAddr::V4(Ipv4Addr::new(8, 8, 8, 8));
+        let server_ips = vec![resolved_proxy_ip];
+
+        let rules = Arc::new(RwLock::new(RuleEngine::build(
+            &cfg,
+            ctrl.rules_dir(),
+            &server_ips,
+        )));
+        let upstream = UpstreamManager::new(
+            "127.0.0.1:10808".to_string(),
+            None,
+            false,
+            ctrl.logs().clone(),
+        );
+        let up_dns = upstream.clone();
+        let dns = SplitDnsService::new(
+            cfg.dns.clone(),
+            0,
+            rules.clone(),
+            Arc::new(move || up_dns.active_socks()),
+        );
+        let ctx = Arc::new(RouterContext {
+            cfg: cfg.clone(),
+            rules,
+            dns,
+            upstream,
+            stats: Arc::new(TrafficStats::default()),
+            logs: ctrl.logs().clone(),
+            so_mark: 0,
+        });
+
+        // Spawn a harmless short-lived sleeper child so RunningSession is authentic
+        #[cfg(unix)]
+        let naive = {
+            let dummy_node = crate::config::NodeConfig {
+                id: "n1".into(),
+                remark: "r".into(),
+                protocol: "https".into(),
+                server: "proxy.example.com".into(),
+                port: 443,
+                username: String::new(),
+                password: String::new(),
+                padding: true,
+                uot_version: 2,
+                insecure_concurrency: 1,
+                extra_headers: String::new(),
+                host_resolver_ip: String::new(),
+                no_post_quantum: false,
+            };
+            let script = dir.join("fake_naive.sh");
+            std::fs::write(&script, "#!/bin/sh\nsleep 30\n").unwrap();
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+            NaiveProcess::start(
+                &script,
+                &cfg,
+                &dummy_node,
+                None,
+                &dir.join("run"),
+                ctrl.logs().clone(),
+            )
+            .await
+            .unwrap()
+        };
+
+        #[cfg(unix)]
+        {
+            *ctrl.session.lock().unwrap() = Some(RunningSession {
+                naive,
+                ctx,
+                tasks: Vec::new(),
+                server_ips,
+            });
+
+            // Switch live to Global mode: proxy server IP MUST stay Direct (anti-loop),
+            // while other public IPs must go Proxy.
+            ctrl.set_routing_mode_live(RoutingMode::Global).unwrap();
+            assert_eq!(ctrl.live_server_ips(), vec![resolved_proxy_ip]);
+            assert_eq!(
+                ctrl.decide_live(None, Some(resolved_proxy_ip), false, 443),
+                Some(Action::Direct)
+            );
+            assert_eq!(
+                ctrl.decide_live(None, Some(other_public_ip), false, 443),
+                Some(Action::Proxy)
+            );
+
+            // Live rule reload must ALSO preserve resolved server_ips!
+            ctrl.reload_rules_live();
+            assert_eq!(
+                ctrl.decide_live(None, Some(resolved_proxy_ip), false, 443),
+                Some(Action::Direct)
+            );
+            assert_eq!(
+                ctrl.decide_live(None, Some(other_public_ip), false, 443),
+                Some(Action::Proxy)
+            );
+
+            ctrl.stop().await;
+            assert!(!ctrl.is_running_sync());
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

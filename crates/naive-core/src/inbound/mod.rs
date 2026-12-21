@@ -12,10 +12,11 @@ use std::collections::HashMap;
 use std::io;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex as StdMutex, RwLock};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::mpsc;
+use tokio::task::JoinHandle;
 
 pub struct TrafficStats {
     pub tx_bytes: AtomicU64,
@@ -151,9 +152,21 @@ where
     let mut is_fake_ip = false;
 
     match &initial_target {
-        TargetAddr::Domain(d, _) => dst_domain = Some(d.clone()),
+        TargetAddr::Domain(d, _) => {
+            if let Ok(ip) = d.parse::<IpAddr>() {
+                if ctx.dns.is_fake_ip(ip) || ctx.dns.is_fakeip_range(ip) {
+                    is_fake_ip = true;
+                    dst_domain = ctx.dns.lookup_domain(ip);
+                } else {
+                    dst_ip = Some(ip);
+                    dst_domain = ctx.dns.lookup_domain(ip);
+                }
+            } else {
+                dst_domain = Some(d.clone());
+            }
+        }
         TargetAddr::Ip(sa) => {
-            if ctx.dns.is_fake_ip(sa.ip()) {
+            if ctx.dns.is_fake_ip(sa.ip()) || ctx.dns.is_fakeip_range(sa.ip()) {
                 is_fake_ip = true;
                 dst_domain = ctx.dns.lookup_domain(sa.ip());
             } else {
@@ -165,11 +178,19 @@ where
 
     if dst_domain.is_none() && first_buf.is_empty() {
         let mut peek = vec![0u8; 2048];
-        if let Ok(Ok(n)) = tokio::time::timeout(Duration::from_millis(120), client.read(&mut peek)).await {
-            if n > 0 {
+        let peek_timeout = if is_fake_ip {
+            Duration::from_millis(250)
+        } else {
+            Duration::from_millis(120)
+        };
+        match tokio::time::timeout(peek_timeout, client.read(&mut peek)).await {
+            Ok(Ok(0)) => return Ok(()),
+            Ok(Ok(n)) => {
                 peek.truncate(n);
                 first_buf = peek;
             }
+            Ok(Err(e)) => return Err(e),
+            Err(_) => {} // Server-speaks-first protocol (e.g. SSH/SMTP)
         }
     }
     if dst_domain.is_none() && !first_buf.is_empty() {
@@ -178,6 +199,7 @@ where
         }
     }
 
+    // Strict FakeIP anti-SSRF guard: never leak 198.18.0.0/15 or FakeIP range upstream without domain
     if is_fake_ip && dst_domain.is_none() {
         return Ok(());
     }
@@ -197,8 +219,18 @@ where
                     let Some(ref dom) = dst_domain else {
                         return Ok(());
                     };
-                    let addrs = tokio::net::lookup_host((dom.as_str(), dst_port)).await?;
-                    let Some(sa) = addrs.into_iter().next() else {
+                    let mut resolved = None;
+                    if let Ok(addrs) = tokio::net::lookup_host((dom.as_str(), dst_port)).await {
+                        resolved = addrs
+                            .into_iter()
+                            .find(|sa| !ctx.dns.is_fakeip_range(sa.ip()));
+                    }
+                    if resolved.is_none() {
+                        if let Some(ip) = ctx.dns.resolve_direct_ip(dom, false).await {
+                            resolved = Some(SocketAddr::new(ip, dst_port));
+                        }
+                    }
+                    let Some(sa) = resolved else {
                         return Ok(());
                     };
                     sa
@@ -218,6 +250,11 @@ where
             let target = if let Some(dom) = dst_domain {
                 TargetAddr::Domain(dom, dst_port)
             } else {
+                if let TargetAddr::Ip(sa) = initial_target {
+                    if ctx.dns.is_fakeip_range(sa.ip()) {
+                        return Ok(());
+                    }
+                }
                 initial_target
             };
             let socks = ctx.upstream.active_socks();
@@ -257,14 +294,28 @@ struct UdpSessionKey {
 }
 
 struct UdpSessionHandle {
+    id: u64,
     tx: mpsc::Sender<(SocketAddr, TargetAddr, Vec<u8>)>,
-    last_active: Arc<RwLock<Instant>>,
+    last_active_ms: Arc<AtomicU64>,
 }
 
 pub struct UdpRelayPool {
     ctx: Arc<RouterContext>,
     reply_tx: mpsc::Sender<UdpReply>,
     sessions: Arc<RwLock<HashMap<UdpSessionKey, UdpSessionHandle>>>,
+    start_time: Instant,
+    next_session_id: AtomicU64,
+    reaper_task: StdMutex<Option<JoinHandle<()>>>,
+}
+
+impl Drop for UdpRelayPool {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.reaper_task.lock() {
+            if let Some(h) = guard.take() {
+                h.abort();
+            }
+        }
+    }
 }
 
 impl UdpRelayPool {
@@ -273,17 +324,34 @@ impl UdpRelayPool {
             ctx,
             reply_tx,
             sessions: Arc::new(RwLock::new(HashMap::new())),
+            start_time: Instant::now(),
+            next_session_id: AtomicU64::new(1),
+            reaper_task: StdMutex::new(None),
         });
-        let reaper = pool.clone();
-        tokio::spawn(async move {
+        let weak = Arc::downgrade(&pool);
+        let handle = tokio::spawn(async move {
             loop {
                 tokio::time::sleep(Duration::from_secs(30)).await;
-                let now = Instant::now();
+                let Some(reaper) = weak.upgrade() else {
+                    break;
+                };
+                if reaper.reply_tx.is_closed() {
+                    break;
+                }
+                let now_ms = reaper.now_ms();
                 let mut map = reaper.sessions.write().unwrap();
-                map.retain(|_, h| now.duration_since(*h.last_active.read().unwrap()) < Duration::from_secs(100));
+                map.retain(|_, h| {
+                    let last = h.last_active_ms.load(Ordering::Relaxed);
+                    now_ms.saturating_sub(last) < 100_000
+                });
             }
         });
+        *pool.reaper_task.lock().unwrap() = Some(handle);
         pool
+    }
+
+    fn now_ms(&self) -> u64 {
+        self.start_time.elapsed().as_millis() as u64
     }
 
     pub async fn handle_packet(&self, client: SocketAddr, orig_dst: SocketAddr, payload: Vec<u8>) {
@@ -305,7 +373,7 @@ impl UdpRelayPool {
             return;
         }
 
-        let is_fake = self.ctx.dns.is_fake_ip(orig_dst.ip());
+        let is_fake = self.ctx.dns.is_fake_ip(orig_dst.ip()) || self.ctx.dns.is_fakeip_range(orig_dst.ip());
         let domain = self.ctx.dns.lookup_domain(orig_dst.ip());
         let dst_ip = if is_fake { None } else { Some(orig_dst.ip()) };
         let action = self
@@ -316,13 +384,14 @@ impl UdpRelayPool {
             .decide(domain.as_deref(), dst_ip, true, orig_dst.port());
 
         match action {
-            Action::Block => return,
+            Action::Block => (),
             Action::Proxy => {
                 if !self.ctx.cfg.udp_enabled || self.ctx.cfg.uot_version == 0 {
                     return;
                 }
                 let target = if is_fake {
                     let Some(ref dom) = domain else {
+                        // Strict anti-SSRF: never forward unmapped 198.18.0.0/15 or FakeIP to UoT
                         return;
                     };
                     if let Some(real_ip) = self
@@ -363,29 +432,40 @@ impl UdpRelayPool {
             is_proxy,
             is_v6: orig_dst.is_ipv6(),
         };
+        let now_ms = self.now_ms();
         let existing = {
             let map = self.sessions.read().unwrap();
-            map.get(&key).map(|h| (h.tx.clone(), h.last_active.clone()))
+            map.get(&key)
+                .map(|h| (h.id, h.tx.clone(), h.last_active_ms.clone()))
         };
         let mut pkt = (orig_dst, target, payload);
-        if let Some((tx, last)) = existing {
-            *last.write().unwrap() = Instant::now();
+        if let Some((existing_id, tx, last_ms)) = existing {
+            last_ms.store(now_ms, Ordering::Relaxed);
             match tx.try_send(pkt) {
                 Ok(()) => return,
-                Err(mpsc::error::TrySendError::Full(p)) | Err(mpsc::error::TrySendError::Closed(p)) => {
+                Err(mpsc::error::TrySendError::Full(_)) => {
+                    // Drop excess burst packet without tearing down active NAT/UoT session
+                    return;
+                }
+                Err(mpsc::error::TrySendError::Closed(p)) => {
                     pkt = p;
+                    let mut map = self.sessions.write().unwrap();
+                    if map.get(&key).map(|h| h.id) == Some(existing_id) {
+                        map.remove(&key);
+                    }
                 }
             }
-            self.sessions.write().unwrap().remove(&key);
         }
 
+        let session_id = self.next_session_id.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = mpsc::channel(64);
-        let last_active = Arc::new(RwLock::new(Instant::now()));
+        let last_active_ms = Arc::new(AtomicU64::new(now_ms));
         self.sessions.write().unwrap().insert(
             key.clone(),
             UdpSessionHandle {
+                id: session_id,
                 tx: tx.clone(),
-                last_active: last_active.clone(),
+                last_active_ms: last_active_ms.clone(),
             },
         );
         let _ = tx.try_send(pkt);
@@ -393,15 +473,36 @@ impl UdpRelayPool {
         let ctx = self.ctx.clone();
         let reply_tx = self.reply_tx.clone();
         let sessions = self.sessions.clone();
+        let start_time = self.start_time;
         tokio::spawn(async move {
             ctx.stats.active_udp.fetch_add(1, Ordering::Relaxed);
+            let _udp_guard = ActiveCounter(&ctx.stats.active_udp);
             if is_proxy {
-                run_uot_session(ctx.clone(), client, rx, reply_tx, last_active).await;
+                run_uot_session(
+                    ctx.clone(),
+                    client,
+                    rx,
+                    reply_tx,
+                    last_active_ms,
+                    start_time,
+                )
+                .await;
             } else {
-                run_direct_udp(ctx.clone(), client, orig_dst.is_ipv6(), rx, reply_tx, last_active).await;
+                run_direct_udp(
+                    ctx.clone(),
+                    client,
+                    orig_dst.is_ipv6(),
+                    rx,
+                    reply_tx,
+                    last_active_ms,
+                    start_time,
+                )
+                .await;
             }
-            ctx.stats.active_udp.fetch_sub(1, Ordering::Relaxed);
-            sessions.write().unwrap().remove(&key);
+            let mut map = sessions.write().unwrap();
+            if map.get(&key).map(|h| h.id) == Some(session_id) {
+                map.remove(&key);
+            }
         });
     }
 }
@@ -411,7 +512,8 @@ async fn run_uot_session(
     client: SocketAddr,
     mut rx: mpsc::Receiver<(SocketAddr, TargetAddr, Vec<u8>)>,
     reply_tx: mpsc::Sender<UdpReply>,
-    last_active: Arc<RwLock<Instant>>,
+    last_active_ms: Arc<AtomicU64>,
+    start_time: Instant,
 ) {
     let socks = ctx.upstream.active_socks();
     let Ok(conn) = UotConn::dial_multiplexed(&socks, ctx.cfg.uot_version, Duration::from_secs(8)).await else {
@@ -421,42 +523,53 @@ async fn run_uot_session(
     let fake_rev = Arc::new(RwLock::new(HashMap::<SocketAddr, SocketAddr>::new()));
     let fr_r = fake_rev.clone();
     let stats_r = ctx.stats.clone();
-    let last_r = last_active.clone();
+    let last_r = last_active_ms.clone();
 
-    let read_task = tokio::spawn(async move {
-        loop {
-            match tokio::time::timeout(Duration::from_secs(110), reader.recv_packet()).await {
-                Ok(Ok((TargetAddr::Ip(sa), data))) => {
-                    *last_r.write().unwrap() = Instant::now();
-                    stats_r.rx_bytes.fetch_add(data.len() as u64, Ordering::Relaxed);
-                    let src = fr_r.read().unwrap().get(&sa).copied().unwrap_or(sa);
-                    if reply_tx
-                        .send(UdpReply {
-                            src,
-                            dst: client,
-                            payload: data,
-                        })
-                        .await
-                        .is_err()
-                    {
-                        break;
-                    }
-                }
-                _ => break,
+    let mut read_task = tokio::spawn(async move {
+        while let Ok(Ok((TargetAddr::Ip(sa), data))) =
+            tokio::time::timeout(Duration::from_secs(110), reader.recv_packet()).await
+        {
+            last_r.store(start_time.elapsed().as_millis() as u64, Ordering::Relaxed);
+            stats_r.rx_bytes.fetch_add(data.len() as u64, Ordering::Relaxed);
+            let src = fr_r.read().unwrap().get(&sa).copied().unwrap_or(sa);
+            if reply_tx
+                .send(UdpReply {
+                    src,
+                    dst: client,
+                    payload: data,
+                })
+                .await
+                .is_err()
+            {
+                break;
             }
         }
     });
 
-    while let Some((orig_dst, target, data)) = rx.recv().await {
-        *last_active.write().unwrap() = Instant::now();
-        if let TargetAddr::Ip(real_sa) = target {
-            if real_sa != orig_dst {
-                fake_rev.write().unwrap().insert(real_sa, orig_dst);
+    loop {
+        tokio::select! {
+            _ = &mut read_task => break,
+            pkt = tokio::time::timeout(Duration::from_secs(100), rx.recv()) => {
+                match pkt {
+                    Ok(Some((orig_dst, target, data))) => {
+                        last_active_ms.store(start_time.elapsed().as_millis() as u64, Ordering::Relaxed);
+                        if let TargetAddr::Ip(real_sa) = target {
+                            if real_sa != orig_dst {
+                                let mut fr = fake_rev.write().unwrap();
+                                if fr.len() >= 2048 {
+                                    fr.clear();
+                                }
+                                fr.insert(real_sa, orig_dst);
+                            }
+                        }
+                        ctx.stats.tx_bytes.fetch_add(data.len() as u64, Ordering::Relaxed);
+                        if writer.send_packet(&target, &data).await.is_err() {
+                            break;
+                        }
+                    }
+                    _ => break,
+                }
             }
-        }
-        ctx.stats.tx_bytes.fetch_add(data.len() as u64, Ordering::Relaxed);
-        if writer.send_packet(&target, &data).await.is_err() {
-            break;
         }
     }
     let _ = writer.shutdown().await;
@@ -469,7 +582,8 @@ async fn run_direct_udp(
     is_v6: bool,
     mut rx: mpsc::Receiver<(SocketAddr, TargetAddr, Vec<u8>)>,
     reply_tx: mpsc::Sender<UdpReply>,
-    last_active: Arc<RwLock<Instant>>,
+    last_active_ms: Arc<AtomicU64>,
+    start_time: Instant,
 ) {
     let Ok(sock) = bind_direct_udp(is_v6, ctx.so_mark) else {
         return;
@@ -477,38 +591,45 @@ async fn run_direct_udp(
     let sock = Arc::new(sock);
     let sr = sock.clone();
     let stats_r = ctx.stats.clone();
-    let last_r = last_active.clone();
+    let last_r = last_active_ms.clone();
 
-    let read_task = tokio::spawn(async move {
+    let mut read_task = tokio::spawn(async move {
         let mut buf = vec![0u8; 65535];
-        loop {
-            match tokio::time::timeout(Duration::from_secs(90), sr.recv_from(&mut buf)).await {
-                Ok(Ok((n, peer))) => {
-                    *last_r.write().unwrap() = Instant::now();
-                    stats_r.rx_bytes.fetch_add(n as u64, Ordering::Relaxed);
-                    if reply_tx
-                        .send(UdpReply {
-                            src: peer,
-                            dst: client,
-                            payload: buf[..n].to_vec(),
-                        })
-                        .await
-                        .is_err()
-                    {
-                        break;
-                    }
-                }
-                _ => break,
+        while let Ok(Ok((n, peer))) =
+            tokio::time::timeout(Duration::from_secs(90), sr.recv_from(&mut buf)).await
+        {
+            last_r.store(start_time.elapsed().as_millis() as u64, Ordering::Relaxed);
+            stats_r.rx_bytes.fetch_add(n as u64, Ordering::Relaxed);
+            if reply_tx
+                .send(UdpReply {
+                    src: peer,
+                    dst: client,
+                    payload: buf[..n].to_vec(),
+                })
+                .await
+                .is_err()
+            {
+                break;
             }
         }
     });
 
-    while let Some((_, target, data)) = rx.recv().await {
-        *last_active.write().unwrap() = Instant::now();
-        if let TargetAddr::Ip(sa) = target {
-            ctx.stats.tx_bytes.fetch_add(data.len() as u64, Ordering::Relaxed);
-            if sock.send_to(&data, sa).await.is_err() {
-                break;
+    loop {
+        tokio::select! {
+            _ = &mut read_task => break,
+            pkt = tokio::time::timeout(Duration::from_secs(90), rx.recv()) => {
+                match pkt {
+                    Ok(Some((_, target, data))) => {
+                        last_active_ms.store(start_time.elapsed().as_millis() as u64, Ordering::Relaxed);
+                        if let TargetAddr::Ip(sa) = target {
+                            ctx.stats.tx_bytes.fetch_add(data.len() as u64, Ordering::Relaxed);
+                            if sock.send_to(&data, sa).await.is_err() {
+                                break;
+                            }
+                        }
+                    }
+                    _ => break,
+                }
             }
         }
     }

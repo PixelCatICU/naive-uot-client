@@ -8,12 +8,26 @@ use serde_json::{json, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, Command};
+use tokio::task::JoinHandle;
 
 pub struct NaiveProcess {
     child: Child,
     config_path: PathBuf,
+    log_tasks: Vec<JoinHandle<()>>,
+}
+
+impl Drop for NaiveProcess {
+    fn drop(&mut self) {
+        for t in self.log_tasks.drain(..) {
+            t.abort();
+        }
+        let _ = self.child.start_kill();
+        let _ = self.child.try_wait();
+        let _ = fs::remove_file(&self.config_path);
+    }
 }
 
 impl NaiveProcess {
@@ -26,10 +40,16 @@ impl NaiveProcess {
         logs: LogStore,
     ) -> Result<Self, String> {
         fs::create_dir_all(run_dir).map_err(|e| format!("create run dir: {e}"))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(run_dir, fs::Permissions::from_mode(0o700));
+        }
+
         let config_path = run_dir.join("naive.json");
         let json_val = build_naive_json(cfg, primary, backup);
         let text = serde_json::to_string_pretty(&json_val).map_err(|e| e.to_string())?;
-        fs::write(&config_path, text).map_err(|e| format!("write naive.json: {e}"))?;
+        write_secret_config(&config_path, text.as_bytes())?;
 
         let mut cmd = Command::new(bin_path);
         cmd.arg(&config_path)
@@ -43,9 +63,16 @@ impl NaiveProcess {
             cmd.creation_flags(CREATE_NO_WINDOW);
         }
 
-        let mut child = cmd
-            .spawn()
-            .map_err(|e| format!("failed to spawn naive binary ({}): {e}", bin_path.display()))?;
+        let mut child = match cmd.spawn() {
+            Ok(c) => c,
+            Err(e) => {
+                let _ = fs::remove_file(&config_path);
+                return Err(format!(
+                    "failed to spawn naive binary ({}): {e}",
+                    bin_path.display()
+                ));
+            }
+        };
 
         logs.push(
             LogCategory::Naive,
@@ -60,36 +87,67 @@ impl NaiveProcess {
             ),
         );
 
+        let mut log_tasks = Vec::new();
         if let Some(stderr) = child.stderr.take() {
             let l = logs.clone();
-            tokio::spawn(async move {
+            log_tasks.push(tokio::spawn(async move {
                 let mut reader = BufReader::new(stderr).lines();
                 while let Ok(Some(line)) = reader.next_line().await {
                     l.push(LogCategory::Naive, line);
                 }
-            });
+            }));
         }
         if let Some(stdout) = child.stdout.take() {
             let l = logs.clone();
-            tokio::spawn(async move {
+            log_tasks.push(tokio::spawn(async move {
                 let mut reader = BufReader::new(stdout).lines();
                 while let Ok(Some(line)) = reader.next_line().await {
                     l.push(LogCategory::Naive, line);
                 }
-            });
+            }));
         }
 
-        Ok(Self { child, config_path })
+        Ok(Self {
+            child,
+            config_path,
+            log_tasks,
+        })
     }
 
     pub async fn stop(mut self) {
         let _ = self.child.kill().await;
-        let _ = self.child.wait().await;
+        let _ = tokio::time::timeout(Duration::from_secs(3), self.child.wait()).await;
+        for t in self.log_tasks.drain(..) {
+            t.abort();
+        }
         let _ = fs::remove_file(&self.config_path);
     }
 
     pub fn is_running(&mut self) -> bool {
         matches!(self.child.try_wait(), Ok(None))
+    }
+}
+
+fn write_secret_config(path: &Path, data: &[u8]) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        use std::io::Write;
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        let mut f = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(path)
+            .map_err(|e| format!("write naive.json: {e}"))?;
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+        f.write_all(data)
+            .map_err(|e| format!("write naive.json: {e}"))?;
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        fs::write(path, data).map_err(|e| format!("write naive.json: {e}"))
     }
 }
 
@@ -127,11 +185,19 @@ pub fn build_naive_json(cfg: &AppConfig, primary: &NodeConfig, backup: Option<&N
 
     let mut host_rules = Vec::new();
     if !primary.host_resolver_ip.trim().is_empty() {
-        host_rules.push(format!("MAP {} {}", primary.server, primary.host_resolver_ip));
+        host_rules.push(format!(
+            "MAP {} {}",
+            primary.server.trim(),
+            primary.host_resolver_ip.trim()
+        ));
     }
     if let Some(bak) = backup {
         if !bak.host_resolver_ip.trim().is_empty() {
-            host_rules.push(format!("MAP {} {}", bak.server, bak.host_resolver_ip));
+            host_rules.push(format!(
+                "MAP {} {}",
+                bak.server.trim(),
+                bak.host_resolver_ip.trim()
+            ));
         }
     }
     if !host_rules.is_empty() {
@@ -144,11 +210,12 @@ pub fn build_naive_json(cfg: &AppConfig, primary: &NodeConfig, backup: Option<&N
     Value::Object(map)
 }
 
-/// Locate the `naive` binary across custom config path, bundled exe directory, data_dir/bin, or PATH.
+/// Locate the `naive` binary across custom config path, `data_dir/bin` (auto-updated),
+/// bundled exe directory, or system PATH.
 pub fn locate_naive_binary(configured: &str, data_dir: &Path) -> Option<PathBuf> {
     if !configured.trim().is_empty() {
         let p = PathBuf::from(configured.trim());
-        if p.is_file() {
+        if is_executable_file(&p) {
             return Some(p);
         }
     }
@@ -160,23 +227,23 @@ pub fn locate_naive_binary(configured: &str, data_dir: &Path) -> Option<PathBuf>
     #[cfg(all(not(target_os = "windows"), not(target_os = "android")))]
     let bin_names = ["naive"];
 
-    // 1. Next to our executable (bundled inside macOS .app, Windows zip, Linux AppImage)
+    // 1. Inside data_dir/bin/ (auto-updated binary takes precedence over read-only bundled binary)
+    for name in &bin_names {
+        let c = data_dir.join("bin").join(name);
+        if is_executable_file(&c) {
+            return Some(c);
+        }
+    }
+
+    // 2. Next to our executable (bundled inside macOS .app, Windows zip, Linux AppImage)
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
             for name in &bin_names {
                 let c = dir.join(name);
-                if c.is_file() {
+                if is_executable_file(&c) {
                     return Some(c);
                 }
             }
-        }
-    }
-
-    // 2. Inside data_dir/bin/ (auto-updated binary on desktop)
-    for name in &bin_names {
-        let c = data_dir.join("bin").join(name);
-        if c.is_file() {
-            return Some(c);
         }
     }
 
@@ -184,15 +251,36 @@ pub fn locate_naive_binary(configured: &str, data_dir: &Path) -> Option<PathBuf>
     if let Ok(path_var) = std::env::var("PATH") {
         let sep = if cfg!(windows) { ';' } else { ':' };
         for dir in path_var.split(sep) {
+            if dir.is_empty() {
+                continue;
+            }
             for name in &bin_names {
                 let c = Path::new(dir).join(name);
-                if c.is_file() {
+                if is_executable_file(&c) {
                     return Some(c);
                 }
             }
         }
     }
     None
+}
+
+fn is_executable_file(path: &Path) -> bool {
+    let Ok(meta) = fs::metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        (meta.permissions().mode() & 0o111) != 0
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
 }
 
 pub fn query_naive_version(bin_path: &Path) -> String {
@@ -204,20 +292,21 @@ pub fn query_naive_version(bin_path: &Path) -> String {
         cmd.creation_flags(0x0800_0000);
     }
     match cmd.output() {
-        Ok(out) => {
+        Ok(out) if out.status.success() => {
             let s = String::from_utf8_lossy(&out.stdout);
             let line = s.lines().next().unwrap_or("").trim();
             if !line.is_empty() {
                 line.to_string()
             } else {
-                String::from_utf8_lossy(&out.stderr)
-                    .lines()
-                    .next()
-                    .unwrap_or("unknown")
-                    .trim()
-                    .to_string()
+                let err_s = String::from_utf8_lossy(&out.stderr);
+                let err_line = err_s.lines().next().unwrap_or("").trim();
+                if !err_line.is_empty() {
+                    err_line.to_string()
+                } else {
+                    "not installed".to_string()
+                }
             }
         }
-        Err(_) => "not installed".to_string(),
+        _ => "not installed".to_string(),
     }
 }

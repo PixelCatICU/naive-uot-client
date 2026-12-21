@@ -9,6 +9,7 @@ pub enum ProxyMode {
     Tun,
 }
 
+#[allow(clippy::derivable_impls)]
 impl Default for ProxyMode {
     fn default() -> Self {
         #[cfg(target_os = "android")]
@@ -22,21 +23,16 @@ impl Default for ProxyMode {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum RoutingMode {
+    #[default]
     BypassCn,
     ProxyForeign,
     Global,
     BypassCnIp,
     Custom,
     Direct,
-}
-
-impl Default for RoutingMode {
-    fn default() -> Self {
-        Self::BypassCn
-    }
 }
 
 impl RoutingMode {
@@ -51,6 +47,7 @@ impl RoutingMode {
         }
     }
 
+    #[allow(clippy::should_implement_trait)]
     pub fn from_str(s: &str) -> Self {
         match s {
             "proxy-foreign" => Self::ProxyForeign,
@@ -63,31 +60,21 @@ impl RoutingMode {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum DnsMode {
+    #[default]
     Realip,
     Fakeip,
 }
 
-impl Default for DnsMode {
-    fn default() -> Self {
-        Self::Realip
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum PerAppMode {
+    #[default]
     AllApps,
     BypassSelected,
     ProxyOnlySelected,
-}
-
-impl Default for PerAppMode {
-    fn default() -> Self {
-        Self::AllApps
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -368,10 +355,13 @@ impl AppConfig {
     pub fn save(&self, data_dir: &Path) -> Result<(), String> {
         fs::create_dir_all(data_dir).map_err(|e| format!("create data dir failed: {e}"))?;
         let p = data_dir.join("config.json");
-        let tmp = data_dir.join("config.json.tmp");
+        let tmp = data_dir.join(format!("config.json.tmp.{}", std::process::id()));
         let text = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
-        fs::write(&tmp, text).map_err(|e| e.to_string())?;
-        fs::rename(&tmp, &p).map_err(|e| e.to_string())?;
+        write_private_file(&tmp, text.as_bytes())?;
+        if let Err(e) = fs::rename(&tmp, &p) {
+            let _ = fs::remove_file(&tmp);
+            return Err(e.to_string());
+        }
         Ok(())
     }
 
@@ -403,8 +393,22 @@ impl AppConfig {
     }
 
     pub fn import_backup_json(json_text: &str, data_dir: &Path, rules_dir: &Path) -> Result<Self, String> {
-        let bundle: BackupBundle =
+        let mut bundle: BackupBundle =
             serde_json::from_str(json_text).map_err(|e| format!("invalid backup JSON: {e}"))?;
+        if bundle.schema_version == 0 || bundle.schema_version > 1 {
+            return Err(format!(
+                "unsupported backup schema_version: {}",
+                bundle.schema_version
+            ));
+        }
+        for node in &mut bundle.config.nodes {
+            if node.port == 0 {
+                node.port = 443;
+            }
+        }
+        if bundle.config.mixed_port == 0 {
+            bundle.config.mixed_port = default_mixed_port();
+        }
         fs::create_dir_all(rules_dir).map_err(|e| e.to_string())?;
         fs::write(rules_dir.join("custom_direct.txt"), &bundle.custom_direct)
             .map_err(|e| e.to_string())?;
@@ -414,6 +418,29 @@ impl AppConfig {
             .map_err(|e| e.to_string())?;
         bundle.config.save(data_dir)?;
         Ok(bundle.config)
+    }
+}
+
+fn write_private_file(path: &Path, content: &[u8]) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        use std::io::Write;
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        let mut f = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(path)
+            .map_err(|e| e.to_string())?;
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+        f.write_all(content).map_err(|e| e.to_string())?;
+        f.sync_all().map_err(|e| e.to_string())?;
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        fs::write(path, content).map_err(|e| e.to_string())
     }
 }
 

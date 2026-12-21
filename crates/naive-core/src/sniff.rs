@@ -118,7 +118,11 @@ pub fn sniff_http_host(data: &[u8]) -> Option<String> {
     if !METHODS.iter().any(|m| data.starts_with(m)) {
         return None;
     }
-    let text = std::str::from_utf8(data).ok()?;
+    let header_bytes = match data.windows(4).position(|w| w == b"\r\n\r\n") {
+        Some(pos) => &data[..pos],
+        None => data,
+    };
+    let text = String::from_utf8_lossy(header_bytes);
     for line in text.lines().skip(1) {
         if line.is_empty() {
             break;
@@ -145,6 +149,7 @@ fn is_valid_domain(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 253
         && s.contains('.')
+        && s.parse::<std::net::IpAddr>().is_err()
         && s.bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-' || b == b'_')
 }

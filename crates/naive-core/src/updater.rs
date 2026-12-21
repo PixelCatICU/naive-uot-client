@@ -139,20 +139,45 @@ pub fn list_rule_metas(rules_dir: &Path) -> Vec<RuleListMeta> {
 }
 
 pub fn validate_rule_payload(content: &str, min_lines: usize) -> Result<usize, String> {
-    if content.trim().is_empty() {
+    let content = content.strip_prefix('\u{feff}').unwrap_or(content);
+    let trimmed = content.trim();
+    if trimmed.is_empty() {
         return Err("downloaded rule file is empty".to_string());
     }
-    let head: String = content.lines().take(20).collect::<Vec<_>>().join("\n").to_ascii_lowercase();
-    for bad in ["<!doctype", "<html", "<head", "<title>404", "403 forbidden", "502 bad gateway"] {
+    if content.as_bytes().contains(&0) {
+        return Err("rejected binary/NUL payload".to_string());
+    }
+    let head: String = trimmed
+        .lines()
+        .take(25)
+        .collect::<Vec<_>>()
+        .join("\n")
+        .to_ascii_lowercase();
+    for bad in [
+        "<!doctype",
+        "<html",
+        "<head",
+        "<body",
+        "<script",
+        "<title>404",
+        "403 forbidden",
+        "404 not found",
+        "502 bad gateway",
+        "503 service",
+    ] {
         if head.contains(bad) {
             return Err(format!("rejected HTML error page ({bad})"));
         }
+    }
+    if trimmed.starts_with('{') && head.contains("\"message\"") {
+        return Err("rejected JSON API error payload".to_string());
     }
     let count = content
         .lines()
         .filter(|l| {
             let t = l.trim();
-            !t.is_empty() && !t.starts_with('#')
+            !t.is_empty() && !t.starts_with('#') && !t.starts_with('!') && !t.starts_with("[autoproxy")
+                && !t.starts_with("[AutoProxy")
         })
         .count();
     if count < min_lines {
@@ -206,7 +231,7 @@ async fn fetch_bytes(
         }
     }
 
-    // 2. Try direct or via configured GitHub mirror
+    // 2. Try configured GitHub mirror first (if set), then fall back to direct URL
     let mirror_url = apply_github_mirror(url, &cfg.update.github_proxy);
     let client = reqwest::Client::builder()
         .user_agent("naive-uot-client/1.0")
@@ -214,18 +239,30 @@ async fn fetch_bytes(
         .build()
         .map_err(|e| e.to_string())?;
 
-    let resp = client
-        .get(&mirror_url)
-        .send()
-        .await
-        .map_err(|e| format!("HTTP request failed ({mirror_url}): {e}"))?;
-    if !resp.status().is_success() {
-        return Err(format!("HTTP {} for {mirror_url}", resp.status()));
+    let mut urls_to_try = vec![mirror_url.as_str()];
+    if mirror_url != url {
+        urls_to_try.push(url);
     }
-    resp.bytes()
-        .await
-        .map(|b| b.to_vec())
-        .map_err(|e| format!("read body failed: {e}"))
+
+    let mut last_err = String::new();
+    for target_url in urls_to_try {
+        match client.get(target_url).send().await {
+            Ok(resp) => {
+                if resp.status().is_success() {
+                    match resp.bytes().await {
+                        Ok(b) => return Ok(b.to_vec()),
+                        Err(e) => last_err = format!("read body failed ({target_url}): {e}"),
+                    }
+                } else {
+                    last_err = format!("HTTP {} for {target_url}", resp.status());
+                }
+            }
+            Err(e) => {
+                last_err = format!("HTTP request failed ({target_url}): {e}");
+            }
+        }
+    }
+    Err(last_err)
 }
 
 pub async fn update_single_rule(
@@ -246,22 +283,29 @@ pub async fn update_single_rule(
 
     logs.push(LogCategory::Updater, format!("正在下载 [{key}] ← {url}"));
     let bytes = fetch_bytes(url, cfg, local_socks_available).await?;
-    let text = String::from_utf8_lossy(&bytes).into_owned();
-    let count = validate_rule_payload(&text, spec.min_lines)?;
+    let raw_text = std::str::from_utf8(&bytes)
+        .map_err(|_| "downloaded rule file is not valid UTF-8".to_string())?;
+    let text = raw_text.strip_prefix('\u{feff}').unwrap_or(raw_text);
+    let count = validate_rule_payload(text, spec.min_lines)?;
 
     fs::create_dir_all(rules_dir).map_err(|e| e.to_string())?;
     let meta_dir = rules_dir.join(".meta");
     fs::create_dir_all(&meta_dir).map_err(|e| e.to_string())?;
 
     let dest = rules_dir.join(spec.filename);
-    if dest.is_file() {
-        let _ = fs::copy(&dest, rules_dir.join(format!("{}.bak", spec.filename)));
-    }
-    let tmp = rules_dir.join(format!("{}.tmp", spec.filename));
-    fs::write(&tmp, text.as_bytes()).map_err(|e| e.to_string())?;
-    fs::rename(&tmp, &dest).map_err(|e| e.to_string())?;
+    let bak = rules_dir.join(format!("{}.bak", spec.filename));
+    let tmp = rules_dir.join(format!("{}.tmp.{}", spec.filename, std::process::id()));
 
-    let ts = unix_time_hms();
+    fs::write(&tmp, text.as_bytes()).map_err(|e| e.to_string())?;
+    if dest.is_file() {
+        let _ = fs::copy(&dest, &bak);
+    }
+    if let Err(e) = fs::rename(&tmp, &dest) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("atomic replace failed for {}: {e}", spec.filename));
+    }
+
+    let ts = format_utc_timestamp_now();
     let _ = fs::write(meta_dir.join(format!("{key}.updated")), format!("{ts} ({count} 条)"));
     logs.push(LogCategory::Updater, format!("更新成功 [{key}]：{count} 条有效规则"));
     Ok(count)
@@ -277,7 +321,24 @@ pub fn rollback_single_rule(key: &str, rules_dir: &Path, logs: &LogStore) -> Res
     if !bak.is_file() {
         return Err(format!("规则 [{key}] 没有可回滚的历史备份"));
     }
+    let count = fs::read_to_string(&bak)
+        .map(|s| {
+            s.lines()
+                .filter(|l| {
+                    let t = l.trim();
+                    !t.is_empty() && !t.starts_with('#')
+                })
+                .count()
+        })
+        .unwrap_or(0);
     fs::rename(&bak, &dest).map_err(|e| e.to_string())?;
+    let meta_dir = rules_dir.join(".meta");
+    let _ = fs::create_dir_all(&meta_dir);
+    let ts = format_utc_timestamp_now();
+    let _ = fs::write(
+        meta_dir.join(format!("{key}.updated")),
+        format!("已回滚 {ts} ({count} 条)"),
+    );
     logs.push(LogCategory::Updater, format!("已回滚规则 [{key}] 至上一备份版本"));
     Ok(())
 }
@@ -357,17 +418,9 @@ pub async fn check_versions(
                 res.app_latest = tag.to_string();
             }
             if let Some(assets) = v.get("assets").and_then(|a| a.as_array()) {
-                let want = current_app_asset_keyword();
-                for a in assets {
-                    let name = a.get("name").and_then(|n| n.as_str()).unwrap_or("");
-                    if name.contains(want) {
-                        res.app_download_url = a
-                            .get("browser_download_url")
-                            .and_then(|u| u.as_str())
-                            .unwrap_or("")
-                            .to_string();
-                        break;
-                    }
+                let platform = current_platform_tag();
+                if let Some(url) = select_app_release_asset(assets, platform) {
+                    res.app_download_url = url;
                 }
             }
         }
@@ -419,34 +472,30 @@ pub async fn update_desktop_naive_binary(
 
     logs.push(LogCategory::Updater, format!("正在下载 naiveproxy {tag}..."));
     let archive_bytes = fetch_bytes(&asset_url, cfg, local_socks_available).await?;
-    let tmp_dir = data_dir.join("tmp_naive_upd");
+    if archive_bytes.len() < 65_536 {
+        return Err(format!(
+            "downloaded archive suspiciously small ({} bytes)",
+            archive_bytes.len()
+        ));
+    }
+    let head = String::from_utf8_lossy(&archive_bytes[..archive_bytes.len().min(256)]).to_ascii_lowercase();
+    if head.contains("<!doctype") || head.contains("<html") {
+        return Err("downloaded archive is an HTML error page".to_string());
+    }
+
+    let tmp_dir = data_dir.join(format!("tmp_naive_upd_{}", std::process::id()));
     let _ = fs::remove_dir_all(&tmp_dir);
     fs::create_dir_all(&tmp_dir).map_err(|e| e.to_string())?;
+    let _tmp_guard = TempDirGuard(tmp_dir.clone());
 
-    let archive_path = tmp_dir.join(if suffix.ends_with(".zip") {
-        "naive.zip"
-    } else {
-        "naive.tar.xz"
-    });
+    let is_zip = suffix.ends_with(".zip");
+    let archive_path = tmp_dir.join(if is_zip { "naive.zip" } else { "naive.tar.xz" });
     fs::write(&archive_path, &archive_bytes).map_err(|e| e.to_string())?;
 
     let extract_dir = tmp_dir.join("extracted");
     fs::create_dir_all(&extract_dir).map_err(|e| e.to_string())?;
 
-    #[cfg(target_os = "windows")]
-    let status = std::process::Command::new("tar")
-        .args(["-xf", &archive_path.to_string_lossy(), "-C", &extract_dir.to_string_lossy()])
-        .status()
-        .map_err(|e| format!("tar extract failed: {e}"))?;
-    #[cfg(not(target_os = "windows"))]
-    let status = std::process::Command::new("tar")
-        .args(["-xJf", &archive_path.to_string_lossy(), "-C", &extract_dir.to_string_lossy()])
-        .status()
-        .map_err(|e| format!("tar -xJf failed: {e}"))?;
-
-    if !status.success() {
-        return Err("failed to extract naiveproxy archive".to_string());
-    }
+    extract_archive(&archive_path, &extract_dir, is_zip)?;
 
     let target_name = if cfg!(windows) { "naive.exe" } else { "naive" };
     let found = find_file_recursive(&extract_dir, target_name)
@@ -455,28 +504,142 @@ pub async fn update_desktop_naive_binary(
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&found, fs::Permissions::from_mode(0o755));
+        fs::set_permissions(&found, fs::Permissions::from_mode(0o755))
+            .map_err(|e| format!("chmod naive binary: {e}"))?;
     }
 
     let ver = crate::naive_proc::query_naive_version(&found);
-    if ver == "not installed" || ver.is_empty() {
+    if ver == "not installed" || ver == "unknown" || ver.is_empty() {
         return Err("downloaded naive binary failed --version verification".to_string());
     }
 
     let bin_dir = data_dir.join("bin");
     fs::create_dir_all(&bin_dir).map_err(|e| e.to_string())?;
     let dest = bin_dir.join(target_name);
-    if dest.is_file() {
-        let _ = fs::copy(&dest, bin_dir.join(format!("{target_name}.bak")));
-    }
-    fs::rename(&found, &dest).or_else(|_| fs::copy(&found, &dest).map(|_| ())).map_err(|e| e.to_string())?;
-    let _ = fs::remove_dir_all(&tmp_dir);
+    install_binary_with_rollback(&found, &dest)?;
 
     logs.push(
         LogCategory::Updater,
         format!("naive 内核更新成功：{ver} → {}", dest.display()),
     );
     Ok(dest)
+}
+
+#[cfg(not(target_os = "android"))]
+struct TempDirGuard(PathBuf);
+
+#[cfg(not(target_os = "android"))]
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+#[cfg(not(target_os = "android"))]
+fn extract_archive(archive_path: &Path, extract_dir: &Path, is_zip: bool) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let tar_ok = std::process::Command::new("tar")
+            .creation_flags(CREATE_NO_WINDOW)
+            .args([
+                "-xf",
+                &archive_path.to_string_lossy(),
+                "-C",
+                &extract_dir.to_string_lossy(),
+            ])
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if tar_ok {
+            return Ok(());
+        }
+        if is_zip {
+            let ps_script = format!(
+                "Expand-Archive -LiteralPath '{}' -DestinationPath '{}' -Force",
+                archive_path.to_string_lossy().replace('\'', "''"),
+                extract_dir.to_string_lossy().replace('\'', "''"),
+            );
+            let status = std::process::Command::new("powershell")
+                .creation_flags(CREATE_NO_WINDOW)
+                .args(["-NoProfile", "-NonInteractive", "-Command", &ps_script])
+                .status()
+                .map_err(|e| format!("PowerShell Expand-Archive failed: {e}"))?;
+            if status.success() {
+                return Ok(());
+            }
+        }
+        Err("failed to extract naiveproxy archive on Windows".to_string())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let status = if is_zip {
+            std::process::Command::new("unzip")
+                .args([
+                    "-o",
+                    &archive_path.to_string_lossy(),
+                    "-d",
+                    &extract_dir.to_string_lossy(),
+                ])
+                .status()
+                .map_err(|e| format!("unzip failed: {e}"))?
+        } else {
+            std::process::Command::new("tar")
+                .args([
+                    "-xJf",
+                    &archive_path.to_string_lossy(),
+                    "-C",
+                    &extract_dir.to_string_lossy(),
+                ])
+                .status()
+                .map_err(|e| format!("tar -xJf failed: {e}"))?
+        };
+        if !status.success() {
+            return Err("failed to extract naiveproxy archive".to_string());
+        }
+        Ok(())
+    }
+}
+
+/// Safely replace `dest` with `source` (staging on the same filesystem, backing up to `.bak`,
+/// and rolling back automatically if replacement fails).
+#[cfg(not(target_os = "android"))]
+pub fn install_binary_with_rollback(source: &Path, dest: &Path) -> Result<(), String> {
+    let parent = dest.parent().ok_or("invalid destination path")?;
+    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    let name = dest
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or("invalid destination filename")?;
+    let staged = parent.join(format!("{name}.new.{}", std::process::id()));
+    let bak = parent.join(format!("{name}.bak"));
+
+    fs::copy(source, &staged).map_err(|e| format!("stage new binary failed: {e}"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&staged, fs::Permissions::from_mode(0o755));
+    }
+
+    let had_existing = dest.is_file();
+    if had_existing {
+        let _ = fs::remove_file(&bak);
+        // On Windows, renaming a running .exe out of the way succeeds even while copy/overwrite fails
+        if let Err(e) = fs::rename(dest, &bak) {
+            let _ = fs::remove_file(&staged);
+            return Err(format!("backup existing binary failed: {e}"));
+        }
+    }
+
+    if let Err(e) = fs::rename(&staged, dest) {
+        let _ = fs::remove_file(&staged);
+        if had_existing {
+            let _ = fs::rename(&bak, dest);
+        }
+        return Err(format!("install new binary failed (rolled back): {e}"));
+    }
+    Ok(())
 }
 
 #[cfg(not(target_os = "android"))]
@@ -524,25 +687,60 @@ pub fn current_platform_tag() -> &'static str {
     }
 }
 
-fn current_app_asset_keyword() -> &'static str {
-    match (std::env::consts::OS, std::env::consts::ARCH) {
-        ("macos", "aarch64") => "macos-arm64",
-        ("macos", "x86_64") => "macos-x64",
-        ("windows", "x86_64") => "windows-x64",
-        ("windows", "aarch64") => "windows-arm64",
-        ("linux", "x86_64") => "linux-x64",
-        ("linux", "aarch64") => "linux-arm64",
-        ("android", "aarch64") => "arm64-v8a.apk",
-        ("android", "arm") => "armeabi-v7a.apk",
-        ("android", "x86_64") => "x86_64.apk",
-        _ => "universal",
+/// Select the best matching release asset download URL for a given `platform_tag`
+/// (e.g., `"android-arm64-v8a"`, `"macos-arm64"`, `"windows-x64"`, `"linux-x64"`).
+/// Handles both clean (`...-android-arm64-v8a.apk`) and Gradle-suffixed (`...-android-arm64-v8a-release.apk`) names.
+pub fn select_app_release_asset(assets: &[serde_json::Value], platform_tag: &str) -> Option<String> {
+    let pick = |predicate: &dyn Fn(&str) -> bool| -> Option<String> {
+        assets.iter().find_map(|a| {
+            let name = a.get("name")?.as_str()?;
+            if predicate(name) {
+                a.get("browser_download_url")?
+                    .as_str()
+                    .filter(|u| !u.is_empty())
+                    .map(|u| u.to_string())
+            } else {
+                None
+            }
+        })
+    };
+
+    if let Some(abi) = platform_tag.strip_prefix("android-") {
+        if let Some(url) = pick(&|name| name.ends_with(".apk") && name.contains(abi)) {
+            return Some(url);
+        }
+        return pick(&|name| name.ends_with(".apk") && name.contains("universal"));
     }
+
+    pick(&|name| name.contains(platform_tag))
 }
 
-fn unix_time_hms() -> String {
+pub fn format_utc_timestamp(unix_secs: u64) -> String {
+    let days = (unix_secs / 86_400) as i64;
+    let rem = unix_secs % 86_400;
+    let hour = rem / 3600;
+    let min = (rem % 3600) / 60;
+    let sec = rem % 60;
+
+    // Howard Hinnant's civil-from-days algorithm (Gregorian calendar, exact for all dates)
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64; // [0, 146096]
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365; // [0, 399]
+    let y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100); // [0, 365]
+    let mp = (5 * doy + 2) / 153; // [0, 11]
+    let d = doy - (153 * mp + 2) / 5 + 1; // [1, 31]
+    let m = if mp < 10 { mp + 3 } else { mp - 9 }; // [1, 12]
+    let year = if m <= 2 { y + 1 } else { y };
+
+    format!("{year:04}-{m:02}-{d:02} {hour:02}:{min:02}:{sec:02} UTC")
+}
+
+fn format_utc_timestamp_now() -> String {
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    format!("ts:{secs}")
+    format_utc_timestamp(secs)
 }

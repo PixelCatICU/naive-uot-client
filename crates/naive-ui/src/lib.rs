@@ -8,11 +8,39 @@ use naive_core::updater::{
     update_single_rule,
 };
 use naive_core::uri::{format_naive_uri, generate_node_id, parse_import_text, render_qr_rgba};
-use slint::{ComponentHandle, Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, VecModel};
+use slint::{
+    ComponentHandle, Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, VecModel,
+};
+use std::collections::HashMap;
 use std::fs;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
+
+static NODE_LATENCIES: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
+
+fn latency_cache() -> &'static Mutex<HashMap<String, String>> {
+    NODE_LATENCIES.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn set_node_latency(win: &MainWindow, node_id: &str, value: String) {
+    if let Ok(mut map) = latency_cache().lock() {
+        map.insert(node_id.to_string(), value.clone());
+    }
+    let model_rc = win.get_nodes();
+    if let Some(vec_model) = model_rc.as_any().downcast_ref::<VecModel<NodeRow>>() {
+        for idx in 0..vec_model.row_count() {
+            if let Some(mut row) = vec_model.row_data(idx) {
+                if row.id.as_str() == node_id {
+                    row.latency = SharedString::from(value);
+                    vec_model.set_row_data(idx, row);
+                    break;
+                }
+            }
+        }
+    }
+}
 
 /// Platform-specific hooks implemented separately by Desktop (macOS/Win/Linux) and Android.
 pub trait PlatformBridge: Send + Sync + 'static {
@@ -45,27 +73,38 @@ pub fn build_main_window(
     sync_static_ui(&win, &ctrl);
     sync_live_ui(&win, &ctrl);
 
-    // 1. Master ON/OFF toggle
+    let toggling = Arc::new(AtomicBool::new(false));
+
+    // 1. Master ON/OFF toggle (run on dedicated OS thread so PlatformBridge::block_on never panics inside Tokio)
     {
         let w = win.as_weak();
         let c = ctrl.clone();
         let b = bridge.clone();
-        let r = rt.clone();
+        let tg = toggling.clone();
         win.on_toggle_master(move || {
+            if tg.swap(true, Ordering::AcqRel) {
+                if let Some(win) = w.upgrade() {
+                    win.set_toast_message("代理正在切换状态，请稍候...".into());
+                }
+                return;
+            }
             let running = c.is_running_sync();
             let w2 = w.clone();
             let c2 = c.clone();
             let b2 = b.clone();
-            r.spawn(async move {
+            let tg2 = tg.clone();
+            std::thread::spawn(move || {
                 let msg = if running {
                     b2.stop_proxy(c2.clone());
                     "总开关已关闭，系统网络已恢复直连。".to_string()
                 } else {
                     match b2.start_proxy(c2.clone()) {
+                        Ok(()) if b2.is_android() => "正在请求启动 Android VPN 服务...".to_string(),
                         Ok(()) => "代理服务已启动！".to_string(),
                         Err(e) => format!("启动失败：{e}"),
                     }
                 };
+                tg2.store(false, Ordering::Release);
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(win) = w2.upgrade() {
                         win.set_toast_message(SharedString::from(msg));
@@ -121,9 +160,15 @@ pub fn build_main_window(
                                 format!("失败 ({d})")
                             }
                         };
-                        win.set_probe_cn(fmt(rep.direct_cn.ok, rep.direct_cn.latency_ms, rep.direct_cn.detail).into());
-                        win.set_probe_tcp(fmt(rep.proxy_tcp.ok, rep.proxy_tcp.latency_ms, rep.proxy_tcp.detail).into());
-                        win.set_probe_uot(fmt(rep.proxy_uot.ok, rep.proxy_uot.latency_ms, rep.proxy_uot.detail).into());
+                        win.set_probe_cn(
+                            fmt(rep.direct_cn.ok, rep.direct_cn.latency_ms, rep.direct_cn.detail).into(),
+                        );
+                        win.set_probe_tcp(
+                            fmt(rep.proxy_tcp.ok, rep.proxy_tcp.latency_ms, rep.proxy_tcp.detail).into(),
+                        );
+                        win.set_probe_uot(
+                            fmt(rep.proxy_uot.ok, rep.proxy_uot.latency_ms, rep.proxy_uot.detail).into(),
+                        );
                     }
                 });
             });
@@ -143,7 +188,7 @@ pub fn build_main_window(
         });
     }
 
-    // 5. Add manual node
+    // 5. Add manual node (with strict validation)
     {
         let w = win.as_weak();
         let c = ctrl.clone();
@@ -154,15 +199,58 @@ pub fn build_main_window(
                 win.set_toast_message("请填写服务器域名或 IP".into());
                 return;
             }
-            let port = win.get_form_port().trim().parse::<u16>().unwrap_or(443);
-            let proto = {
-                let p = win.get_form_protocol().trim().to_ascii_lowercase();
-                if p == "quic" { "quic" } else { "https" }.to_string()
+            if server.contains("://") {
+                win.set_toast_message("检测到完整链接，请直接粘贴至下方「批量导入」框中导入".into());
+                return;
+            }
+            if server.chars().any(char::is_whitespace) {
+                win.set_toast_message("服务器地址不能包含空格".into());
+                return;
+            }
+
+            let port_raw = win.get_form_port().trim().to_string();
+            let port = if port_raw.is_empty() {
+                443u16
+            } else {
+                match port_raw.parse::<u16>() {
+                    Ok(p) if p >= 1 => p,
+                    _ => {
+                        win.set_toast_message("端口无效：请填写 1 ~ 65535 之间的整数".into());
+                        return;
+                    }
+                }
             };
-            let uot = win.get_form_uot().trim().parse::<u8>().unwrap_or(2).min(2);
+
+            let proto_raw = win.get_form_protocol().trim().to_ascii_lowercase();
+            let proto = match proto_raw.as_str() {
+                "" | "https" => "https".to_string(),
+                "quic" => "quic".to_string(),
+                _ => {
+                    win.set_toast_message("协议无效：仅支持 https 或 quic".into());
+                    return;
+                }
+            };
+
+            let uot_raw = win.get_form_uot().trim().to_string();
+            let uot = if uot_raw.is_empty() {
+                2u8
+            } else {
+                match uot_raw.parse::<u8>() {
+                    Ok(v) if v <= 2 => v,
+                    _ => {
+                        win.set_toast_message("UoT 版本无效：仅支持 0（关闭）、1 或 2".into());
+                        return;
+                    }
+                }
+            };
+
             let remark = {
                 let r = win.get_form_remark().trim().to_string();
-                if r.is_empty() { format!("{server}:{port}") } else { r }
+                if r.is_empty() {
+                    format!("{server}:{port}")
+                } else {
+                    r
+                }
             };
             let node = NodeConfig {
                 id: generate_node_id(0),
@@ -180,16 +268,22 @@ pub fn build_main_window(
                 no_post_quantum: false,
             };
             let id = node.id.clone();
-            let _ = c.update_config(|cfg| {
+            if let Err(e) = c.update_config(|cfg| {
                 if cfg.active_node_id.is_empty() {
                     cfg.active_node_id = id;
                 }
                 cfg.nodes.push(node);
-            });
+            }) {
+                win.set_toast_message(format!("保存节点失败：{e}").into());
+                return;
+            }
             win.set_form_remark("".into());
             win.set_form_server("".into());
+            win.set_form_port("443".into());
+            win.set_form_username("".into());
             win.set_form_password("".into());
             sync_static_ui(&win, &c);
+            sync_live_ui(&win, &c);
             win.set_toast_message("节点已保存！".into());
         });
     }
@@ -206,16 +300,20 @@ pub fn build_main_window(
                 return;
             }
             let count = parsed.len();
-            let _ = c.update_config(|cfg| {
+            if let Err(e) = c.update_config(|cfg| {
                 for n in parsed {
                     if cfg.active_node_id.is_empty() {
                         cfg.active_node_id = n.id.clone();
                     }
                     cfg.nodes.push(n);
                 }
-            });
+            }) {
+                win.set_toast_message(format!("导入保存失败：{e}").into());
+                return;
+            }
             win.set_import_text("".into());
             sync_static_ui(&win, &c);
+            sync_live_ui(&win, &c);
             win.set_toast_message(format!("成功导入 {count} 个节点！").into());
         });
     }
@@ -224,11 +322,56 @@ pub fn build_main_window(
     {
         let w = win.as_weak();
         let c = ctrl.clone();
+        let b = bridge.clone();
+        let tg = toggling.clone();
         win.on_select_primary_node(move |id| {
-            let _ = c.update_config(|cfg| cfg.active_node_id = id.to_string());
+            let id_s = id.to_string();
+            let already_active = c.config().active_node_id == id_s;
+            if let Err(e) = c.update_config(|cfg| {
+                cfg.active_node_id = id_s.clone();
+                if cfg.backup_node_id == id_s {
+                    cfg.backup_node_id.clear();
+                }
+            }) {
+                if let Some(win) = w.upgrade() {
+                    win.set_toast_message(format!("切换主节点失败：{e}").into());
+                }
+                return;
+            }
             if let Some(win) = w.upgrade() {
                 sync_static_ui(&win, &c);
-                win.set_toast_message("已切换为主节点（重启总开关后生效）。".into());
+                sync_live_ui(&win, &c);
+                if c.is_running_sync() && !already_active {
+                    if b.is_android() {
+                        win.set_toast_message(
+                            "已切换为主节点；代理运行中，请关闭并重新开启总开关以应用新节点。".into(),
+                        );
+                    } else if !tg.swap(true, Ordering::AcqRel) {
+                        win.set_toast_message("已切换主节点，正在自动重启代理生效...".into());
+                        let w2 = w.clone();
+                        let c2 = c.clone();
+                        let b2 = b.clone();
+                        let tg2 = tg.clone();
+                        std::thread::spawn(move || {
+                            b2.stop_proxy(c2.clone());
+                            let msg = match b2.start_proxy(c2.clone()) {
+                                Ok(()) => "主节点已切换并自动重启代理生效！".to_string(),
+                                Err(e) => format!("主节点已保存，但自动重启失败：{e}"),
+                            };
+                            tg2.store(false, Ordering::Release);
+                            let _ = slint::invoke_from_event_loop(move || {
+                                if let Some(win) = w2.upgrade() {
+                                    sync_live_ui(&win, &c2);
+                                    win.set_toast_message(msg.into());
+                                }
+                            });
+                        });
+                    } else {
+                        win.set_toast_message("已切换为主节点（重启总开关后生效）。".into());
+                    }
+                } else {
+                    win.set_toast_message("已切换为主节点。".into());
+                }
             }
         });
     }
@@ -236,13 +379,32 @@ pub fn build_main_window(
         let w = win.as_weak();
         let c = ctrl.clone();
         win.on_select_backup_node(move |id| {
-            let _ = c.update_config(|cfg| {
-                cfg.backup_node_id = id.to_string();
+            let id_s = id.to_string();
+            if c.config().active_node_id == id_s {
+                if let Some(win) = w.upgrade() {
+                    win.set_toast_message("该节点已是主节点，请选择其他节点作为备用节点。".into());
+                }
+                return;
+            }
+            if let Err(e) = c.update_config(|cfg| {
+                cfg.backup_node_id = id_s;
                 cfg.failover_enabled = true;
-            });
+            }) {
+                if let Some(win) = w.upgrade() {
+                    win.set_toast_message(format!("设置备用节点失败：{e}").into());
+                }
+                return;
+            }
             if let Some(win) = w.upgrade() {
                 sync_static_ui(&win, &c);
-                win.set_toast_message("已设为故障转移备用节点并开启主备切换。".into());
+                sync_live_ui(&win, &c);
+                if c.is_running_sync() {
+                    win.set_toast_message(
+                        "已设为备用节点并开启主备故障转移；重启总开关后生效。".into(),
+                    );
+                } else {
+                    win.set_toast_message("已设为故障转移备用节点并开启主备切换。".into());
+                }
             }
         });
     }
@@ -251,18 +413,28 @@ pub fn build_main_window(
         let c = ctrl.clone();
         let r = rt.clone();
         win.on_test_node(move |id| {
+            let id_s = id.to_string();
+            if let Some(win) = w.upgrade() {
+                set_node_latency(&win, &id_s, "测速中...".to_string());
+            }
             let w2 = w.clone();
             let c2 = c.clone();
-            let id_s = id.to_string();
             r.spawn(async move {
                 let res = c2.test_node_latency(&id_s).await;
-                let msg = if res.ok {
-                    format!("节点测速正常：{} ms", res.latency_ms)
+                let (badge, msg) = if res.ok {
+                    (
+                        format!("{} ms", res.latency_ms),
+                        format!("节点测速正常：{} ms", res.latency_ms),
+                    )
                 } else {
-                    format!("节点测速失败：{}", res.detail)
+                    (
+                        "超时/失败".to_string(),
+                        format!("节点测速失败：{}", res.detail),
+                    )
                 };
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(win) = w2.upgrade() {
+                        set_node_latency(&win, &id_s, badge);
                         win.set_toast_message(msg.into());
                     }
                 });
@@ -275,15 +447,22 @@ pub fn build_main_window(
         win.on_show_node_qr(move |id| {
             let Some(win) = w.upgrade() else { return };
             let cfg = c.config();
-            if let Some(node) = cfg.nodes.iter().find(|n| n.id == id.as_str()) {
-                let uri = format_naive_uri(node);
-                if let Ok((qw, qh, rgba)) = render_qr_rgba(&uri, 5) {
+            let Some(node) = cfg.nodes.iter().find(|n| n.id == id.as_str()) else {
+                win.set_toast_message("未找到该节点，无法生成二维码".into());
+                return;
+            };
+            let uri = format_naive_uri(node);
+            match render_qr_rgba(&uri, 5) {
+                Ok((qw, qh, rgba)) => {
                     let mut buf = SharedPixelBuffer::<Rgba8Pixel>::new(qw, qh);
                     buf.make_mut_bytes().copy_from_slice(&rgba);
                     win.set_qr_image(Image::from_rgba8(buf));
                     win.set_qr_title(node.display_label().into());
                     win.set_qr_uri(uri.into());
                     win.set_qr_visible(true);
+                }
+                Err(e) => {
+                    win.set_toast_message(format!("二维码生成失败：{e}").into());
                 }
             }
         });
@@ -292,17 +471,34 @@ pub fn build_main_window(
         let w = win.as_weak();
         let c = ctrl.clone();
         win.on_delete_node(move |id| {
-            let _ = c.update_config(|cfg| {
-                cfg.nodes.retain(|n| n.id != id.as_str());
-                if cfg.active_node_id == id.as_str() {
+            let id_s = id.to_string();
+            let was_active = c.config().active_node_id == id_s;
+            if let Err(e) = c.update_config(|cfg| {
+                cfg.nodes.retain(|n| n.id != id_s);
+                if cfg.active_node_id == id_s {
                     cfg.active_node_id = cfg.nodes.first().map(|n| n.id.clone()).unwrap_or_default();
                 }
-                if cfg.backup_node_id == id.as_str() {
+                if cfg.backup_node_id == id_s {
                     cfg.backup_node_id.clear();
                 }
-            });
+            }) {
+                if let Some(win) = w.upgrade() {
+                    win.set_toast_message(format!("删除节点失败：{e}").into());
+                }
+                return;
+            }
+            if let Ok(mut map) = latency_cache().lock() {
+                map.remove(&id_s);
+            }
             if let Some(win) = w.upgrade() {
+                win.set_qr_visible(false);
                 sync_static_ui(&win, &c);
+                sync_live_ui(&win, &c);
+                if was_active && c.is_running_sync() {
+                    win.set_toast_message("已删除原主节点；当前隧道仍在运行，请重启总开关应用新配置。".into());
+                } else {
+                    win.set_toast_message("节点已删除。".into());
+                }
             }
         });
     }
@@ -337,7 +533,29 @@ pub fn build_main_window(
         let c = ctrl.clone();
         win.on_save_settings(move || {
             let Some(win) = w.upgrade() else { return };
-            let _ = c.update_config(|cfg| {
+            let mixed_port = match win.get_opt_mixed_port().trim().parse::<u16>() {
+                Ok(p) if p >= 1 => p,
+                _ => {
+                    win.set_toast_message("本地混合端口无效：请填写 1 ~ 65535 之间的整数".into());
+                    return;
+                }
+            };
+            let cn_servers: Vec<String> = win
+                .get_opt_cn_dns()
+                .split_whitespace()
+                .map(|s| s.to_string())
+                .collect();
+            let remote_servers: Vec<String> = win
+                .get_opt_remote_dns()
+                .split_whitespace()
+                .map(|s| s.to_string())
+                .collect();
+            if cn_servers.is_empty() || remote_servers.is_empty() {
+                win.set_toast_message("国内 DNS 和海外 DNS 均不能为空".into());
+                return;
+            }
+
+            if let Err(e) = c.update_config(|cfg| {
                 cfg.proxy_mode = if win.get_opt_tun_mode() || win.get_is_android() {
                     ProxyMode::Tun
                 } else {
@@ -356,21 +574,9 @@ pub fn build_main_window(
                 cfg.dns.adblock_enabled = win.get_opt_adblock_dns();
                 cfg.allow_lan = win.get_opt_allow_lan();
                 cfg.close_to_tray = win.get_opt_close_to_tray();
-                if let Ok(p) = win.get_opt_mixed_port().trim().parse::<u16>() {
-                    if p > 0 {
-                        cfg.mixed_port = p;
-                    }
-                }
-                cfg.dns.cn_servers = win
-                    .get_opt_cn_dns()
-                    .split_whitespace()
-                    .map(|s| s.to_string())
-                    .collect();
-                cfg.dns.remote_servers = win
-                    .get_opt_remote_dns()
-                    .split_whitespace()
-                    .map(|s| s.to_string())
-                    .collect();
+                cfg.mixed_port = mixed_port;
+                cfg.dns.cn_servers = cn_servers;
+                cfg.dns.remote_servers = remote_servers;
                 cfg.android_per_app.mode = match win.get_opt_per_app_mode().trim() {
                     "bypass-selected" => PerAppMode::BypassSelected,
                     "proxy-only-selected" => PerAppMode::ProxyOnlySelected,
@@ -378,13 +584,24 @@ pub fn build_main_window(
                 };
                 cfg.android_per_app.packages = win
                     .get_opt_per_app_packages()
-                    .split(|ch| ch == ',' || ch == '\n' || ch == ';')
+                    .split([',', '\n', ';'])
                     .map(|s| s.trim().to_string())
                     .filter(|s| !s.is_empty())
                     .collect();
-            });
+            }) {
+                win.set_toast_message(format!("保存设置失败：{e}").into());
+                return;
+            }
             c.reload_rules_live();
-            win.set_toast_message("设置已保存！若切换了代理/DNS模式请重启总开关生效。".into());
+            sync_static_ui(&win, &c);
+            sync_live_ui(&win, &c);
+            if c.is_running_sync() {
+                win.set_toast_message(
+                    "设置已保存！若修改了代理模式/端口/IPv6/DNS/分应用，请重启总开关生效。".into(),
+                );
+            } else {
+                win.set_toast_message("设置已保存！".into());
+            }
         });
     }
     {
@@ -409,9 +626,16 @@ pub fn build_main_window(
             let txt = win.get_backup_json_text().to_string();
             match naive_core::config::AppConfig::import_backup_json(&txt, c.data_dir(), c.rules_dir()) {
                 Ok(new_cfg) => {
-                    let _ = c.update_config(|cfg| *cfg = new_cfg);
+                    if let Err(e) = c.update_config(|cfg| *cfg = new_cfg) {
+                        win.set_toast_message(format!("恢复配置保存失败：{e}").into());
+                        return;
+                    }
+                    if let Ok(mut map) = latency_cache().lock() {
+                        map.clear();
+                    }
                     c.reload_rules_live();
                     sync_static_ui(&win, &c);
+                    sync_live_ui(&win, &c);
                     win.set_toast_message("JSON 备份恢复成功！".into());
                 }
                 Err(e) => win.set_toast_message(format!("恢复失败：{e}").into()),
@@ -425,9 +649,12 @@ pub fn build_main_window(
         let c = ctrl.clone();
         let r = rt.clone();
         win.on_update_single_rule(move |key| {
+            let k = key.to_string();
+            if let Some(win) = w.upgrade() {
+                win.set_toast_message(format!("正在更新规则 [{k}]...").into());
+            }
             let w2 = w.clone();
             let c2 = c.clone();
-            let k = key.to_string();
             r.spawn(async move {
                 let cfg = c2.config();
                 let res = update_single_rule(&k, &cfg, c2.rules_dir(), c2.is_running_sync(), c2.logs()).await;
@@ -439,6 +666,7 @@ pub fn build_main_window(
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(win) = w2.upgrade() {
                         sync_static_ui(&win, &c2);
+                        sync_live_ui(&win, &c2);
                         win.set_toast_message(msg.into());
                     }
                 });
@@ -454,6 +682,7 @@ pub fn build_main_window(
                     Ok(()) => {
                         c.reload_rules_live();
                         sync_static_ui(&win, &c);
+                        sync_live_ui(&win, &c);
                         win.set_toast_message(format!("已回滚规则 [{key}] 并热重载").into());
                     }
                     Err(e) => win.set_toast_message(e.into()),
@@ -466,6 +695,9 @@ pub fn build_main_window(
         let c = ctrl.clone();
         let r = rt.clone();
         win.on_update_all_rules(move || {
+            if let Some(win) = w.upgrade() {
+                win.set_toast_message("正在批量更新黑白名单规则库...".into());
+            }
             let w2 = w.clone();
             let c2 = c.clone();
             r.spawn(async move {
@@ -475,6 +707,7 @@ pub fn build_main_window(
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(win) = w2.upgrade() {
                         sync_static_ui(&win, &c2);
+                        sync_live_ui(&win, &c2);
                         win.set_toast_message(format!("黑白名单更新完成：成功 {ok}，失败 {fail}").into());
                     }
                 });
@@ -487,21 +720,28 @@ pub fn build_main_window(
         win.on_save_custom_rules(move || {
             let Some(win) = w.upgrade() else { return };
             let rdir = c.rules_dir();
-            let _ = fs::create_dir_all(rdir);
-            let _ = fs::write(rdir.join("custom_direct.txt"), win.get_custom_direct().as_str());
-            let _ = fs::write(rdir.join("custom_proxy.txt"), win.get_custom_proxy().as_str());
-            let _ = fs::write(rdir.join("custom_block.txt"), win.get_custom_block().as_str());
+            if let Err(e) = fs::create_dir_all(rdir)
+                .and_then(|_| fs::write(rdir.join("custom_direct.txt"), win.get_custom_direct().as_str()))
+                .and_then(|_| fs::write(rdir.join("custom_proxy.txt"), win.get_custom_proxy().as_str()))
+                .and_then(|_| fs::write(rdir.join("custom_block.txt"), win.get_custom_block().as_str()))
+            {
+                win.set_toast_message(format!("写入本地规则文件失败：{e}").into());
+                return;
+            }
             let rw = win.get_remote_whitelist_url().trim().to_string();
             let rb = win.get_remote_blacklist_url().trim().to_string();
             let rk = win.get_remote_blocklist_url().trim().to_string();
-            let _ = c.update_config(|cfg| {
+            if let Err(e) = c.update_config(|cfg| {
                 cfg.rules.enable_remote_whitelist = !rw.is_empty();
                 cfg.rules.url_remote_whitelist = rw;
                 cfg.rules.enable_remote_blacklist = !rb.is_empty();
                 cfg.rules.url_remote_blacklist = rb;
                 cfg.rules.enable_remote_blocklist = !rk.is_empty();
                 cfg.rules.url_remote_blocklist = rk;
-            });
+            }) {
+                win.set_toast_message(format!("保存订阅 URL 失败：{e}").into());
+                return;
+            }
             c.reload_rules_live();
             sync_live_ui(&win, &c);
             win.set_toast_message("本地黑白名单与远程订阅 URL 已保存并热重载！".into());
@@ -514,6 +754,9 @@ pub fn build_main_window(
         let c = ctrl.clone();
         let r = rt.clone();
         win.on_check_updates(move || {
+            if let Some(win) = w.upgrade() {
+                win.set_upd_version_info("正在查询 GitHub 最新版本...".into());
+            }
             let w2 = w.clone();
             let c2 = c.clone();
             r.spawn(async move {
@@ -536,6 +779,9 @@ pub fn build_main_window(
         let c = ctrl.clone();
         let r = rt.clone();
         win.on_update_naive_core(move || {
+            if let Some(win) = w.upgrade() {
+                win.set_toast_message("正在检查并更新 naive 内核...".into());
+            }
             let w2 = w.clone();
             let c2 = c.clone();
             r.spawn(async move {
@@ -551,8 +797,12 @@ pub fn build_main_window(
                     .await
                     {
                         Ok(p) => {
-                            let _ = c2.update_config(|cc| cc.naive_bin_path = p.to_string_lossy().into_owned());
-                            "naive 内核已更新并校验通过！".to_string()
+                            let path_str = p.to_string_lossy().into_owned();
+                            if let Err(e) = c2.update_config(|cc| cc.naive_bin_path = path_str) {
+                                format!("内核已下载，但保存路径失败：{e}")
+                            } else {
+                                "naive 内核已更新并校验通过！".to_string()
+                            }
                         }
                         Err(e) => format!("naive 内核更新失败：{e}"),
                     }
@@ -575,6 +825,9 @@ pub fn build_main_window(
         let b = bridge.clone();
         let r = rt.clone();
         win.on_update_app_ota(move || {
+            if let Some(win) = w.upgrade() {
+                win.set_toast_message("正在查询最新客户端发布包...".into());
+            }
             let w2 = w.clone();
             let c2 = c.clone();
             let b2 = b.clone();
@@ -603,11 +856,27 @@ pub fn build_main_window(
         let c = ctrl.clone();
         win.on_save_update_settings(move || {
             let Some(win) = w.upgrade() else { return };
-            let _ = c.update_config(|cfg| {
-                cfg.update.github_repo = win.get_upd_github_repo().trim().to_string();
-                cfg.update.github_proxy = win.get_upd_github_proxy().trim().to_string();
+            let repo = win.get_upd_github_repo().trim().to_string();
+            let proxy = win.get_upd_github_proxy().trim().to_string();
+            if repo.is_empty() || !repo.contains('/') {
+                win.set_toast_message("GitHub 仓库格式无效，应为 owner/repo".into());
+                return;
+            }
+            if !proxy.is_empty()
+                && !proxy.starts_with("https://")
+                && !proxy.starts_with("http://")
+            {
+                win.set_toast_message("GitHub 镜像前缀必须以 https:// 或 http:// 开头".into());
+                return;
+            }
+            if let Err(e) = c.update_config(|cfg| {
+                cfg.update.github_repo = repo;
+                cfg.update.github_proxy = proxy;
                 cfg.update.use_local_proxy = win.get_upd_use_local_proxy();
-            });
+            }) {
+                win.set_toast_message(format!("保存更新配置失败：{e}").into());
+                return;
+            }
             win.set_toast_message("更新源设置已保存！".into());
         });
     }
@@ -666,6 +935,12 @@ pub fn sync_static_ui(win: &MainWindow, ctrl: &EngineController) {
         .into(),
     );
 
+    let cached_latencies = {
+        let mut guard = latency_cache().lock().unwrap_or_else(|e| e.into_inner());
+        guard.retain(|id, _| cfg.nodes.iter().any(|n| &n.id == id));
+        guard.clone()
+    };
+
     let rows: Vec<NodeRow> = cfg
         .nodes
         .iter()
@@ -680,8 +955,15 @@ pub fn sync_static_ui(win: &MainWindow, ctrl: &EngineController) {
                 format!("UoT v{}", n.uot_version).into()
             },
             is_active: n.id == cfg.active_node_id,
-            is_backup: cfg.failover_enabled && n.id == cfg.backup_node_id,
-            latency: "".into(),
+            is_backup: cfg.failover_enabled
+                && !cfg.backup_node_id.is_empty()
+                && n.id == cfg.backup_node_id
+                && n.id != cfg.active_node_id,
+            latency: cached_latencies
+                .get(&n.id)
+                .cloned()
+                .unwrap_or_default()
+                .into(),
         })
         .collect();
     win.set_nodes(ModelRc::from(Rc::new(VecModel::from(rows))));

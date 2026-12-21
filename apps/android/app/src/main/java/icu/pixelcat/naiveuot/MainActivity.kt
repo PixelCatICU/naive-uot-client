@@ -1,18 +1,28 @@
 package icu.pixelcat.naiveuot
 
+import android.Manifest
 import android.app.AlertDialog
 import android.app.NativeActivity
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.VpnService
+import android.os.Build
 import android.os.Bundle
+import android.widget.Toast
 import com.google.zxing.integration.android.IntentIntegrator
 import org.json.JSONObject
+import kotlin.concurrent.thread
 
 class MainActivity : NativeActivity() {
     companion object {
+        const val EXTRA_AUTO_START_VPN = "icu.pixelcat.naiveuot.AUTO_START_VPN"
         private const val REQ_VPN_PERMISSION = 1001
+        private const val REQ_POST_NOTIFICATIONS = 1002
     }
+
+    @Volatile
+    private var pendingVpnStart: Boolean = false
+    private var notifPermissionPrompted: Boolean = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -21,34 +31,75 @@ class MainActivity : NativeActivity() {
             filesDir.absolutePath,
             applicationInfo.nativeLibraryDir
         )
+        handleLaunchIntent(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleLaunchIntent(intent)
+    }
+
+    override fun onDestroy() {
+        NativeBridge.nativeDetachActivity(this)
+        super.onDestroy()
+    }
+
+    private fun handleLaunchIntent(launchIntent: Intent?) {
+        if (launchIntent?.getBooleanExtra(EXTRA_AUTO_START_VPN, false) == true) {
+            launchIntent.removeExtra(EXTRA_AUTO_START_VPN)
+            requestStartVpn()
+        }
     }
 
     @Suppress("unused")
     fun requestStartVpn() {
         runOnUiThread {
-            val intent = VpnService.prepare(this)
-            if (intent != null) {
-                @Suppress("DEPRECATION")
-                startActivityForResult(intent, REQ_VPN_PERMISSION)
-            } else {
-                startVpnServiceNow()
+            if (isFinishing || isDestroyed) return@runOnUiThread
+
+            // Android 13+ (API 33+): request POST_NOTIFICATIONS once so VPN FGS notification is visible
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED &&
+                !notifPermissionPrompted
+            ) {
+                notifPermissionPrompted = true
+                pendingVpnStart = true
+                requestPermissions(
+                    arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                    REQ_POST_NOTIFICATIONS
+                )
+                return@runOnUiThread
             }
+            prepareAndStartVpn()
+        }
+    }
+
+    private fun prepareAndStartVpn() {
+        if (isFinishing || isDestroyed) return
+        val vpnIntent = VpnService.prepare(this)
+        if (vpnIntent != null) {
+            @Suppress("DEPRECATION")
+            startActivityForResult(vpnIntent, REQ_VPN_PERMISSION)
+        } else {
+            startVpnServiceNow()
         }
     }
 
     @Suppress("unused")
     fun requestStopVpn() {
         runOnUiThread {
-            val intent = Intent(this, NaiveVpnService::class.java).apply {
+            if (!NaiveVpnService.isServiceActive) return@runOnUiThread
+            val stopIntent = Intent(this, NaiveVpnService::class.java).apply {
                 action = NaiveVpnService.ACTION_STOP
             }
-            startService(intent)
+            runCatching { startService(stopIntent) }
         }
     }
 
     @Suppress("unused")
     fun launchQrScanner() {
         runOnUiThread {
+            if (isFinishing || isDestroyed) return@runOnUiThread
             val integrator = IntentIntegrator(this)
             integrator.setPrompt("扫描 PixelCatICU/forwardproxy 节点二维码")
             integrator.setBeepEnabled(false)
@@ -59,20 +110,34 @@ class MainActivity : NativeActivity() {
 
     @Suppress("unused")
     fun launchPerAppPicker() {
-        runOnUiThread {
-            val pm = packageManager
-            val installed = pm.getInstalledApplications(PackageManager.GET_META_DATA)
-                .filter { it.packageName != packageName }
-                .sortedBy { pm.getApplicationLabel(it).toString().lowercase() }
+        val pm = packageManager
+        val selfPkg = packageName
+        thread(name = "per-app-loader") {
+            val installed = runCatching {
+                val apps = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    pm.getInstalledApplications(PackageManager.ApplicationInfoFlags.of(0L))
+                } else {
+                    @Suppress("DEPRECATION")
+                    pm.getInstalledApplications(0)
+                }
+                apps.filter { it.packageName != selfPkg }
+                    .sortedBy { pm.getApplicationLabel(it).toString().lowercase() }
+            }.getOrDefault(emptyList())
 
             val currentJson = runCatching { JSONObject(NativeBridge.nativeGetPerAppConfigJson()) }
                 .getOrDefault(JSONObject())
-            val curMode = currentJson.optString("mode", "bypass-selected")
+            val curMode = currentJson.optString("mode", "all-apps")
+            val modeLabel = when (curMode) {
+                "bypass-selected" -> "绕过已选"
+                "proxy-only-selected" -> "仅代理已选"
+                else -> "全部走规则"
+            }
             val curSet = mutableSetOf<String>()
             val arr = currentJson.optJSONArray("packages")
             if (arr != null) {
                 for (i in 0 until arr.length()) {
-                    curSet.add(arr.optString(i))
+                    val pkg = arr.optString(i)
+                    if (pkg.isNotBlank()) curSet.add(pkg)
                 }
             }
 
@@ -80,23 +145,26 @@ class MainActivity : NativeActivity() {
             val pkgs = installed.map { it.packageName }
             val checked = BooleanArray(pkgs.size) { curSet.contains(pkgs[it]) }
 
-            AlertDialog.Builder(this)
-                .setTitle("分应用代理选择（勾选需要绕过或仅代理的 App）")
-                .setMultiChoiceItems(labels, checked) { _, which, isChecked ->
-                    checked[which] = isChecked
-                }
-                .setPositiveButton("绕过已选 App") { _, _ ->
-                    val chosen = pkgs.indices.filter { checked[it] }.joinToString(",") { pkgs[it] }
-                    NativeBridge.nativeOnAppsSelected("bypass-selected", chosen)
-                }
-                .setNeutralButton("仅代理已选 App") { _, _ ->
-                    val chosen = pkgs.indices.filter { checked[it] }.joinToString(",") { pkgs[it] }
-                    NativeBridge.nativeOnAppsSelected("proxy-only-selected", chosen)
-                }
-                .setNegativeButton("全部 App 走规则") { _, _ ->
-                    NativeBridge.nativeOnAppsSelected("all-apps", "")
-                }
-                .show()
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                AlertDialog.Builder(this)
+                    .setTitle("分应用代理（当前：$modeLabel）")
+                    .setMultiChoiceItems(labels, checked) { _, which, isChecked ->
+                        checked[which] = isChecked
+                    }
+                    .setPositiveButton("绕过已选 App") { _, _ ->
+                        val chosen = pkgs.indices.filter { checked[it] }.joinToString(",") { pkgs[it] }
+                        NativeBridge.nativeOnAppsSelected("bypass-selected", chosen)
+                    }
+                    .setNeutralButton("仅代理已选 App") { _, _ ->
+                        val chosen = pkgs.indices.filter { checked[it] }.joinToString(",") { pkgs[it] }
+                        NativeBridge.nativeOnAppsSelected("proxy-only-selected", chosen)
+                    }
+                    .setNegativeButton("全部 App 走规则") { _, _ ->
+                        NativeBridge.nativeOnAppsSelected("all-apps", "")
+                    }
+                    .show()
+            }
         }
     }
 
@@ -106,17 +174,34 @@ class MainActivity : NativeActivity() {
     }
 
     private fun startVpnServiceNow() {
-        val intent = Intent(this, NaiveVpnService::class.java).apply {
+        val svcIntent = Intent(this, NaiveVpnService::class.java).apply {
             action = NaiveVpnService.ACTION_START
         }
-        startForegroundService(intent)
+        startForegroundService(svcIntent)
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQ_POST_NOTIFICATIONS && pendingVpnStart) {
+            pendingVpnStart = false
+            prepareAndStartVpn()
+        }
     }
 
     @Deprecated("NativeActivity compatibility")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == REQ_VPN_PERMISSION && resultCode == RESULT_OK) {
-            startVpnServiceNow()
+        if (requestCode == REQ_VPN_PERMISSION) {
+            if (resultCode == RESULT_OK) {
+                startVpnServiceNow()
+            } else {
+                Toast.makeText(this, "未授予 VPN 权限，代理未启动", Toast.LENGTH_SHORT).show()
+                NativeBridge.nativeOnVpnPermissionDenied()
+            }
             return
         }
         val scanResult = IntentIntegrator.parseActivityResult(requestCode, resultCode, data)

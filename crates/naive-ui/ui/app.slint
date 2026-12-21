@@ -1,4 +1,4 @@
-import { Button, CheckBox, ComboBox, LineEdit, ScrollView, Switch, TextEdit } from "std-widgets.slint";
+import { Button, CheckBox, LineEdit, ScrollView, Switch, TextEdit } from "std-widgets.slint";
 
 export struct NodeRow {
     id: string,
@@ -25,6 +25,7 @@ component NavBtn inherits Rectangle {
     callback clicked;
 
     height: 38px;
+    min-width: 0px;
     border-radius: 8px;
     background: active ? #2563eb : (ta.has-hover ? #1e293b : transparent);
 
@@ -39,6 +40,7 @@ component NavBtn inherits Rectangle {
         font-weight: active ? 700 : 500;
         horizontal-alignment: center;
         vertical-alignment: center;
+        overflow: elide;
     }
 }
 
@@ -47,9 +49,10 @@ component ModePill inherits Rectangle {
     in property <bool> selected;
     callback clicked;
 
-    height: 32px;
-    min-width: 96px;
-    border-radius: 16px;
+    height: 34px;
+    min-width: 0px;
+    horizontal-stretch: 1;
+    border-radius: 17px;
     border-width: 1px;
     border-color: selected ? #3b82f6 : #334155;
     background: selected ? #1d4ed8 : (ta.has-hover ? #1e293b : #0f172a);
@@ -59,8 +62,8 @@ component ModePill inherits Rectangle {
     }
 
     HorizontalLayout {
-        padding-left: 12px;
-        padding-right: 12px;
+        padding-left: 8px;
+        padding-right: 8px;
         Text {
             text: root.label;
             color: selected ? #ffffff : #cbd5e1;
@@ -68,7 +71,38 @@ component ModePill inherits Rectangle {
             font-weight: selected ? 700 : 400;
             vertical-alignment: center;
             horizontal-alignment: center;
+            overflow: elide;
         }
+    }
+}
+
+component SettingToggle inherits HorizontalLayout {
+    in property <string> label;
+    in-out property <bool> checked;
+    spacing: 10px;
+    alignment: space-between;
+
+    Rectangle {
+        horizontal-stretch: 1;
+        TouchArea {
+            clicked => { root.checked = !root.checked; }
+        }
+        HorizontalLayout {
+            padding-top: 4px;
+            padding-bottom: 4px;
+            Text {
+                text: root.label;
+                color: #e2e8f0;
+                font-size: 13px;
+                wrap: word-wrap;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+        }
+    }
+
+    Switch {
+        checked <=> root.checked;
     }
 }
 
@@ -244,11 +278,12 @@ export component MainWindow inherits Window {
             }
 
             // Active Page Body
-            ScrollView {
+            body-scroll := ScrollView {
                 horizontal-stretch: 1;
                 vertical-stretch: 1;
 
                 VerticalLayout {
+                    width: body-scroll.visible-width;
                     padding: root.compact ? 12px : 20px;
                     spacing: 14px;
 
@@ -260,12 +295,14 @@ export component MainWindow inherits Window {
                         border-color: #3b82f6;
                         HorizontalLayout {
                             padding: 10px;
+                            spacing: 8px;
                             Text {
                                 text: root.toast-message;
                                 color: #e0f2fe;
                                 font-size: 12px;
                                 wrap: word-wrap;
                                 horizontal-stretch: 1;
+                                vertical-alignment: center;
                             }
                             Button {
                                 text: "×";
@@ -280,28 +317,64 @@ export component MainWindow inherits Window {
 
                         Card {
                             VerticalLayout {
-                                padding: 16px;
+                                padding: root.compact ? 14px : 16px;
                                 spacing: 12px;
 
-                                HorizontalLayout {
+                                if !root.compact: HorizontalLayout {
                                     spacing: 12px;
                                     alignment: space-between;
                                     VerticalLayout {
+                                        horizontal-stretch: 1;
                                         spacing: 4px;
                                         Text {
                                             text: root.proxy-running ? "代理总开关：已开启" : "代理总开关：已关闭";
                                             color: #f8fafc;
                                             font-size: 18px;
                                             font-weight: 800;
+                                            wrap: word-wrap;
                                         }
                                         Text {
                                             text: "当前节点: " + root.active-node-label + " (" + root.failover-label + ")";
                                             color: #94a3b8;
                                             font-size: 13px;
+                                            wrap: word-wrap;
                                         }
                                     }
                                     Rectangle {
                                         width: 148px;
+                                        height: 44px;
+                                        border-radius: 22px;
+                                        background: root.proxy-running ? #dc2626 : #16a34a;
+                                        TouchArea {
+                                            clicked => { root.toggle-master(); }
+                                        }
+                                        Text {
+                                            text: root.proxy-running ? "点击关闭代理" : "一键开启代理";
+                                            color: #ffffff;
+                                            font-size: 14px;
+                                            font-weight: 700;
+                                            horizontal-alignment: center;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                }
+
+                                if root.compact: VerticalLayout {
+                                    spacing: 10px;
+                                    Text {
+                                        text: root.proxy-running ? "代理总开关：已开启" : "代理总开关：已关闭";
+                                        color: #f8fafc;
+                                        font-size: 17px;
+                                        font-weight: 800;
+                                        wrap: word-wrap;
+                                    }
+                                    Text {
+                                        text: "当前节点: " + root.active-node-label + " (" + root.failover-label + ")";
+                                        color: #94a3b8;
+                                        font-size: 12px;
+                                        wrap: word-wrap;
+                                    }
+                                    Rectangle {
                                         height: 44px;
                                         border-radius: 22px;
                                         background: root.proxy-running ? #dc2626 : #16a34a;
@@ -325,51 +398,105 @@ export component MainWindow inherits Window {
                                     font-size: 12px;
                                     font-weight: 600;
                                 }
-                                HorizontalLayout {
+
+                                if !root.compact: VerticalLayout {
                                     spacing: 8px;
-                                    ModePill { label: "绕过大陆"; selected: root.routing-mode == "bypass-cn"; clicked => { root.select-routing-mode("bypass-cn"); } }
-                                    ModePill { label: "全局上网"; selected: root.routing-mode == "global"; clicked => { root.select-routing-mode("global"); } }
-                                    ModePill { label: "仅代理外网"; selected: root.routing-mode == "proxy-foreign"; clicked => { root.select-routing-mode("proxy-foreign"); } }
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        ModePill { label: "绕过大陆"; selected: root.routing-mode == "bypass-cn"; clicked => { root.select-routing-mode("bypass-cn"); } }
+                                        ModePill { label: "全局上网"; selected: root.routing-mode == "global"; clicked => { root.select-routing-mode("global"); } }
+                                        ModePill { label: "仅代理外网"; selected: root.routing-mode == "proxy-foreign"; clicked => { root.select-routing-mode("proxy-foreign"); } }
+                                    }
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        ModePill { label: "仅绕过CN-IP"; selected: root.routing-mode == "bypass-cn-ip"; clicked => { root.select-routing-mode("bypass-cn-ip"); } }
+                                        ModePill { label: "纯自定义"; selected: root.routing-mode == "custom"; clicked => { root.select-routing-mode("custom"); } }
+                                        ModePill { label: "仅本地端口"; selected: root.routing-mode == "direct"; clicked => { root.select-routing-mode("direct"); } }
+                                    }
                                 }
-                                HorizontalLayout {
+
+                                if root.compact: VerticalLayout {
                                     spacing: 8px;
-                                    ModePill { label: "仅绕过CN-IP"; selected: root.routing-mode == "bypass-cn-ip"; clicked => { root.select-routing-mode("bypass-cn-ip"); } }
-                                    ModePill { label: "纯自定义"; selected: root.routing-mode == "custom"; clicked => { root.select-routing-mode("custom"); } }
-                                    ModePill { label: "仅本地端口"; selected: root.routing-mode == "direct"; clicked => { root.select-routing-mode("direct"); } }
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        ModePill { label: "绕过大陆"; selected: root.routing-mode == "bypass-cn"; clicked => { root.select-routing-mode("bypass-cn"); } }
+                                        ModePill { label: "全局上网"; selected: root.routing-mode == "global"; clicked => { root.select-routing-mode("global"); } }
+                                    }
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        ModePill { label: "仅代理外网"; selected: root.routing-mode == "proxy-foreign"; clicked => { root.select-routing-mode("proxy-foreign"); } }
+                                        ModePill { label: "仅绕过CN-IP"; selected: root.routing-mode == "bypass-cn-ip"; clicked => { root.select-routing-mode("bypass-cn-ip"); } }
+                                    }
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        ModePill { label: "纯自定义"; selected: root.routing-mode == "custom"; clicked => { root.select-routing-mode("custom"); } }
+                                        ModePill { label: "仅本地端口"; selected: root.routing-mode == "direct"; clicked => { root.select-routing-mode("direct"); } }
+                                    }
                                 }
                             }
                         }
 
                         Card {
                             VerticalLayout {
-                                padding: 16px;
+                                padding: root.compact ? 14px : 16px;
                                 spacing: 8px;
                                 Text { text: "实时状态与流量"; color: #f8fafc; font-size: 15px; font-weight: 700; }
                                 Text { text: "接管模式: " + root.proxy-mode + "   |   Naive 内核: " + (root.naive-running ? "运行中" : "未启动") + " (" + root.naive-version + ")"; color: #cbd5e1; font-size: 12px; wrap: word-wrap; }
-                                Text { text: root.traffic-summary; color: #38bdf8; font-size: 14px; font-weight: 700; }
-                                Text { text: root.conn-summary; color: #94a3b8; font-size: 12px; }
+                                Text { text: root.traffic-summary; color: #38bdf8; font-size: 14px; font-weight: 700; wrap: word-wrap; }
+                                Text { text: root.conn-summary; color: #94a3b8; font-size: 12px; wrap: word-wrap; }
                                 Text { text: root.rule-summary; color: #94a3b8; font-size: 12px; wrap: word-wrap; }
                             }
                         }
 
                         Card {
                             VerticalLayout {
-                                padding: 16px;
+                                padding: root.compact ? 14px : 16px;
                                 spacing: 10px;
-                                HorizontalLayout {
+                                if !root.compact: HorizontalLayout {
+                                    spacing: 8px;
                                     alignment: space-between;
-                                    Text { text: "三项连通性实测 (直连 / TCP / UoT UDP)"; color: #f8fafc; font-size: 14px; font-weight: 700; vertical-alignment: center; }
+                                    Text {
+                                        text: "三项连通性实测 (直连 / TCP / UoT UDP)";
+                                        color: #f8fafc;
+                                        font-size: 14px;
+                                        font-weight: 700;
+                                        vertical-alignment: center;
+                                        wrap: word-wrap;
+                                        horizontal-stretch: 1;
+                                    }
                                     HorizontalLayout {
                                         spacing: 8px;
                                         Button { text: "热重载规则"; clicked => { root.reload-rules(); } }
                                         Button { text: "立即测速"; primary: true; clicked => { root.run-probe(); } }
                                     }
                                 }
-                                HorizontalLayout {
+                                if root.compact: VerticalLayout {
+                                    spacing: 8px;
+                                    Text {
+                                        text: "三项连通性实测 (直连 / TCP / UoT UDP)";
+                                        color: #f8fafc;
+                                        font-size: 14px;
+                                        font-weight: 700;
+                                        wrap: word-wrap;
+                                    }
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        Button { text: "热重载规则"; horizontal-stretch: 1; clicked => { root.reload-rules(); } }
+                                        Button { text: "立即测速"; primary: true; horizontal-stretch: 1; clicked => { root.run-probe(); } }
+                                    }
+                                }
+
+                                if !root.compact: HorizontalLayout {
                                     spacing: 12px;
-                                    Text { text: "国内直连: " + root.probe-cn; color: #cbd5e1; font-size: 12px; }
-                                    Text { text: "外网 TCP: " + root.probe-tcp; color: #cbd5e1; font-size: 12px; }
-                                    Text { text: "外网 UDP (UoT): " + root.probe-uot; color: #cbd5e1; font-size: 12px; }
+                                    Text { text: "国内直连: " + root.probe-cn; color: #cbd5e1; font-size: 12px; wrap: word-wrap; horizontal-stretch: 1; }
+                                    Text { text: "外网 TCP: " + root.probe-tcp; color: #cbd5e1; font-size: 12px; wrap: word-wrap; horizontal-stretch: 1; }
+                                    Text { text: "外网 UDP (UoT): " + root.probe-uot; color: #cbd5e1; font-size: 12px; wrap: word-wrap; horizontal-stretch: 1; }
+                                }
+                                if root.compact: VerticalLayout {
+                                    spacing: 4px;
+                                    Text { text: "国内直连: " + root.probe-cn; color: #cbd5e1; font-size: 12px; wrap: word-wrap; }
+                                    Text { text: "外网 TCP: " + root.probe-tcp; color: #cbd5e1; font-size: 12px; wrap: word-wrap; }
+                                    Text { text: "外网 UDP (UoT): " + root.probe-uot; color: #cbd5e1; font-size: 12px; wrap: word-wrap; }
                                 }
                             }
                         }
@@ -382,19 +509,28 @@ export component MainWindow inherits Window {
                         // QR popup card if open
                         if root.qr-visible: Card {
                             VerticalLayout {
-                                padding: 16px;
+                                padding: root.compact ? 12px : 16px;
                                 spacing: 10px;
                                 HorizontalLayout {
+                                    spacing: 8px;
                                     alignment: space-between;
-                                    Text { text: "节点二维码分享: " + root.qr-title; color: #f8fafc; font-size: 14px; font-weight: 700; }
+                                    Text {
+                                        text: "节点二维码分享: " + root.qr-title;
+                                        color: #f8fafc;
+                                        font-size: 14px;
+                                        font-weight: 700;
+                                        wrap: word-wrap;
+                                        horizontal-stretch: 1;
+                                        vertical-alignment: center;
+                                    }
                                     Button { text: "关闭"; clicked => { root.qr-visible = false; } }
                                 }
                                 HorizontalLayout {
                                     alignment: center;
                                     Image {
                                         source: root.qr-image;
-                                        width: 220px;
-                                        height: 220px;
+                                        width: root.compact ? 180px : 220px;
+                                        height: root.compact ? 180px : 220px;
                                     }
                                 }
                                 LineEdit { text: root.qr-uri; read-only: true; }
@@ -406,6 +542,12 @@ export component MainWindow inherits Window {
                                 padding: 14px;
                                 spacing: 8px;
                                 Text { text: "已保存节点列表"; color: #f8fafc; font-size: 15px; font-weight: 700; }
+                                if root.nodes.length == 0: Text {
+                                    text: "暂无节点，请在下方手动添加或批量/扫码导入。";
+                                    color: #94a3b8;
+                                    font-size: 12px;
+                                    wrap: word-wrap;
+                                }
                                 for node in root.nodes: Rectangle {
                                     background: node.is-active ? #172554 : #0f172a;
                                     border-radius: 8px;
@@ -415,23 +557,46 @@ export component MainWindow inherits Window {
                                         padding: 10px;
                                         spacing: 6px;
                                         HorizontalLayout {
+                                            spacing: 8px;
                                             alignment: space-between;
                                             Text {
                                                 text: (node.is-active ? "● [主] " : (node.is-backup ? "◎ [备] " : "")) + node.remark + "  (" + node.protocol + " / " + node.uot + ")";
                                                 color: #f8fafc;
                                                 font-size: 13px;
                                                 font-weight: 700;
+                                                wrap: word-wrap;
+                                                horizontal-stretch: 1;
                                             }
-                                            Text { text: node.latency; color: #38bdf8; font-size: 12px; }
+                                            if node.latency != "": Text {
+                                                text: node.latency;
+                                                color: node.latency == "超时/失败" ? #f87171 : #38bdf8;
+                                                font-size: 12px;
+                                                font-weight: 600;
+                                                vertical-alignment: center;
+                                            }
                                         }
-                                        Text { text: node.endpoint; color: #94a3b8; font-size: 11px; }
-                                        HorizontalLayout {
+                                        Text { text: node.endpoint; color: #94a3b8; font-size: 11px; wrap: word-wrap; }
+                                        if !root.compact: HorizontalLayout {
                                             spacing: 6px;
                                             Button { text: "设为主节点"; clicked => { root.select-primary-node(node.id); } }
                                             Button { text: "设为备用"; clicked => { root.select-backup-node(node.id); } }
                                             Button { text: "测速"; clicked => { root.test-node(node.id); } }
                                             Button { text: "二维码"; clicked => { root.show-node-qr(node.id); } }
                                             Button { text: "删除"; clicked => { root.delete-node(node.id); } }
+                                        }
+                                        if root.compact: VerticalLayout {
+                                            spacing: 6px;
+                                            HorizontalLayout {
+                                                spacing: 6px;
+                                                Button { text: "设为主节点"; horizontal-stretch: 1; clicked => { root.select-primary-node(node.id); } }
+                                                Button { text: "设为备用"; horizontal-stretch: 1; clicked => { root.select-backup-node(node.id); } }
+                                            }
+                                            HorizontalLayout {
+                                                spacing: 6px;
+                                                Button { text: "测速"; horizontal-stretch: 1; clicked => { root.test-node(node.id); } }
+                                                Button { text: "二维码"; horizontal-stretch: 1; clicked => { root.show-node-qr(node.id); } }
+                                                Button { text: "删除"; horizontal-stretch: 1; clicked => { root.delete-node(node.id); } }
+                                            }
                                         }
                                     }
                                 }
@@ -442,26 +607,35 @@ export component MainWindow inherits Window {
                             VerticalLayout {
                                 padding: 14px;
                                 spacing: 8px;
-                                Text { text: "手动添加 NaiveProxy + UoT 节点"; color: #f8fafc; font-size: 15px; font-weight: 700; }
+                                Text { text: "手动添加 NaiveProxy + UoT 节点"; color: #f8fafc; font-size: 15px; font-weight: 700; wrap: word-wrap; }
                                 HorizontalLayout {
                                     spacing: 8px;
                                     LineEdit { placeholder-text: "节点备注 (如 HK-UoT)"; text <=> root.form-remark; horizontal-stretch: 1; }
-                                    LineEdit { placeholder-text: "协议 https / quic"; text <=> root.form-protocol; width: 120px; }
+                                    LineEdit { placeholder-text: "https/quic"; text <=> root.form-protocol; width: root.compact ? 92px : 120px; }
                                 }
                                 HorizontalLayout {
                                     spacing: 8px;
-                                    LineEdit { placeholder-text: "服务器域名或 IP (proxy.example.com)"; text <=> root.form-server; horizontal-stretch: 2; }
-                                    LineEdit { placeholder-text: "端口 (443)"; text <=> root.form-port; width: 90px; }
+                                    LineEdit { placeholder-text: "服务器域名或 IP"; text <=> root.form-server; horizontal-stretch: 2; }
+                                    LineEdit { placeholder-text: "端口"; text <=> root.form-port; width: root.compact ? 78px : 90px; }
                                 }
                                 HorizontalLayout {
                                     spacing: 8px;
                                     LineEdit { placeholder-text: "用户名"; text <=> root.form-username; horizontal-stretch: 1; }
                                     LineEdit { placeholder-text: "密码"; text <=> root.form-password; input-type: password; horizontal-stretch: 1; }
                                 }
-                                HorizontalLayout {
+                                if !root.compact: HorizontalLayout {
                                     spacing: 12px;
                                     LineEdit { placeholder-text: "UoT版本 (2/1/0)"; text <=> root.form-uot; width: 130px; }
                                     CheckBox { text: "启用 Padding"; checked <=> root.form-padding; }
+                                    Button { text: "保存节点"; primary: true; clicked => { root.add-manual-node(); } }
+                                }
+                                if root.compact: VerticalLayout {
+                                    spacing: 8px;
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        LineEdit { placeholder-text: "UoT版本 (2/1/0)"; text <=> root.form-uot; horizontal-stretch: 1; }
+                                        CheckBox { text: "Padding"; checked <=> root.form-padding; }
+                                    }
                                     Button { text: "保存节点"; primary: true; clicked => { root.add-manual-node(); } }
                                 }
                             }
@@ -471,16 +645,36 @@ export component MainWindow inherits Window {
                             VerticalLayout {
                                 padding: 14px;
                                 spacing: 8px;
-                                HorizontalLayout {
+                                if !root.compact: HorizontalLayout {
+                                    spacing: 8px;
                                     alignment: space-between;
-                                    Text { text: "批量导入 (naive+https:// / PixelCatICU/forwardproxy JSON)"; color: #f8fafc; font-size: 14px; font-weight: 700; }
+                                    Text {
+                                        text: "批量导入 (naive+https:// / PixelCatICU/forwardproxy JSON)";
+                                        color: #f8fafc;
+                                        font-size: 14px;
+                                        font-weight: 700;
+                                        wrap: word-wrap;
+                                        horizontal-stretch: 1;
+                                    }
                                     if root.is-android: Button { text: "扫码导入"; clicked => { root.scan-qr-android(); } }
+                                }
+                                if root.compact: Text {
+                                    text: "批量导入 (naive+https:// / JSON)";
+                                    color: #f8fafc;
+                                    font-size: 14px;
+                                    font-weight: 700;
+                                    wrap: word-wrap;
                                 }
                                 TextEdit {
                                     height: 90px;
                                     text <=> root.import-text;
                                 }
-                                Button { text: "解析并导入节点"; primary: true; clicked => { root.import-nodes-batch(); } }
+                                if !root.compact: Button { text: "解析并导入节点"; primary: true; clicked => { root.import-nodes-batch(); } }
+                                if root.compact: HorizontalLayout {
+                                    spacing: 8px;
+                                    if root.is-android: Button { text: "扫码导入"; horizontal-stretch: 1; clicked => { root.scan-qr-android(); } }
+                                    Button { text: "解析并导入"; primary: true; horizontal-stretch: 1; clicked => { root.import-nodes-batch(); } }
+                                }
                             }
                         }
                     }
@@ -493,46 +687,48 @@ export component MainWindow inherits Window {
                             VerticalLayout {
                                 padding: 14px;
                                 spacing: 10px;
-                                Text { text: "透明代理、协议与 DNS 设置"; color: #f8fafc; font-size: 15px; font-weight: 700; }
-                                if !root.is-android: CheckBox {
-                                    text: "桌面端使用 TUN 虚拟网卡模式（关闭则使用免提权系统代理模式）";
+                                Text { text: "透明代理、协议与 DNS 设置"; color: #f8fafc; font-size: 15px; font-weight: 700; wrap: word-wrap; }
+                                if !root.is-android: SettingToggle {
+                                    label: "桌面端使用 TUN 虚拟网卡模式（关闭则使用免提权系统代理模式）";
                                     checked <=> root.opt-tun-mode;
                                 }
-                                CheckBox { text: "启用 IPv4 + IPv6 双栈全代理"; checked <=> root.opt-ipv6; }
-                                CheckBox { text: "启用 UDP 代理 (SagerNet UoT v2/v1)"; checked <=> root.opt-udp; }
-                                CheckBox { text: "拦截代理外网 UDP 443 (QUIC 降级 TCP HTTP/2，推荐开启)"; checked <=> root.opt-block-quic; }
-                                CheckBox { text: "开启主备节点自动故障转移（单 naive 进程多端口）"; checked <=> root.opt-failover; }
-                                CheckBox { text: "DNS 使用 FakeIP 模式（关闭则默认 Real-IP 无污染解析）"; checked <=> root.opt-fakeip; }
-                                CheckBox { text: "禁用代理域名 AAAA 解析（防无 IPv6 VPS 黑洞）"; checked <=> root.opt-filter-aaaa; }
-                                CheckBox { text: "DNS 层广告拦截 (AdBlock 返回 NXDOMAIN)"; checked <=> root.opt-adblock-dns; }
-                                CheckBox { text: "允许局域网设备连接本地混合代理端口"; checked <=> root.opt-allow-lan; }
-                                if !root.is-android: CheckBox { text: "关闭窗口时最小化到系统托盘（常驻极低内存）"; checked <=> root.opt-close-to-tray; }
+                                SettingToggle { label: "启用 IPv4 + IPv6 双栈全代理"; checked <=> root.opt-ipv6; }
+                                SettingToggle { label: "启用 UDP 代理 (SagerNet UoT v2/v1)"; checked <=> root.opt-udp; }
+                                SettingToggle { label: "拦截代理外网 UDP 443 (QUIC 降级 TCP HTTP/2，推荐开启)"; checked <=> root.opt-block-quic; }
+                                SettingToggle { label: "开启主备节点自动故障转移（单 naive 进程多端口）"; checked <=> root.opt-failover; }
+                                SettingToggle { label: "DNS 使用 FakeIP 模式（关闭则默认 Real-IP 无污染解析）"; checked <=> root.opt-fakeip; }
+                                SettingToggle { label: "禁用代理域名 AAAA 解析（防无 IPv6 VPS 黑洞）"; checked <=> root.opt-filter-aaaa; }
+                                SettingToggle { label: "DNS 层广告拦截 (AdBlock 返回 NXDOMAIN)"; checked <=> root.opt-adblock-dns; }
+                                SettingToggle { label: "允许局域网设备连接本地混合代理端口"; checked <=> root.opt-allow-lan; }
+                                if !root.is-android: SettingToggle { label: "关闭窗口时最小化到系统托盘（常驻极低内存）"; checked <=> root.opt-close-to-tray; }
 
                                 HorizontalLayout {
                                     spacing: 8px;
-                                    Text { text: "本地混合端口:"; color: #cbd5e1; vertical-alignment: center; }
+                                    Text { text: "本地混合端口:"; color: #cbd5e1; font-size: 12px; vertical-alignment: center; }
                                     LineEdit { text <=> root.opt-mixed-port; width: 90px; }
                                 }
                                 HorizontalLayout {
                                     spacing: 8px;
-                                    Text { text: "国内 DNS:"; color: #cbd5e1; vertical-alignment: center; }
+                                    Text { text: "国内 DNS:"; color: #cbd5e1; font-size: 12px; vertical-alignment: center; }
                                     LineEdit { text <=> root.opt-cn-dns; horizontal-stretch: 1; }
                                 }
                                 HorizontalLayout {
                                     spacing: 8px;
-                                    Text { text: "海外 DNS:"; color: #cbd5e1; vertical-alignment: center; }
+                                    Text { text: "海外 DNS:"; color: #cbd5e1; font-size: 12px; vertical-alignment: center; }
                                     LineEdit { text <=> root.opt-remote-dns; horizontal-stretch: 1; }
                                 }
 
                                 if root.is-android: VerticalLayout {
-                                    spacing: 6px;
-                                    Text { text: "Android 分应用代理 (all-apps / bypass-selected / proxy-only-selected)"; color: #f8fafc; font-size: 13px; font-weight: 700; }
+                                    spacing: 8px;
+                                    Text { text: "Android 分应用代理模式"; color: #f8fafc; font-size: 13px; font-weight: 700; wrap: word-wrap; }
                                     HorizontalLayout {
-                                        spacing: 8px;
-                                        LineEdit { text <=> root.opt-per-app-mode; horizontal-stretch: 1; }
-                                        Button { text: "选择已安装 App"; clicked => { root.pick-android-apps(); } }
+                                        spacing: 6px;
+                                        ModePill { label: "全部走规则"; selected: root.opt-per-app-mode == "all-apps"; clicked => { root.opt-per-app-mode = "all-apps"; } }
+                                        ModePill { label: "绕过已选"; selected: root.opt-per-app-mode == "bypass-selected"; clicked => { root.opt-per-app-mode = "bypass-selected"; } }
+                                        ModePill { label: "仅代理已选"; selected: root.opt-per-app-mode == "proxy-only-selected"; clicked => { root.opt-per-app-mode = "proxy-only-selected"; } }
                                     }
-                                    LineEdit { placeholder-text: "包名列表（逗号分隔，如 com.tencent.mm,com.eg.android.AlipayGphone）"; text <=> root.opt-per-app-packages; }
+                                    Button { text: "选择已安装 App"; clicked => { root.pick-android-apps(); } }
+                                    LineEdit { placeholder-text: "包名列表（逗号分隔，如 com.tencent.mm）"; text <=> root.opt-per-app-packages; }
                                 }
 
                                 Button { text: "保存设置"; primary: true; clicked => { root.save-settings(); } }
@@ -543,11 +739,11 @@ export component MainWindow inherits Window {
                             VerticalLayout {
                                 padding: 14px;
                                 spacing: 8px;
-                                Text { text: "跨端统一 JSON 配置备份与迁移（Desktop ↔ Android）"; color: #f8fafc; font-size: 14px; font-weight: 700; }
+                                Text { text: "跨端统一 JSON 配置备份与迁移（Desktop ↔ Android）"; color: #f8fafc; font-size: 14px; font-weight: 700; wrap: word-wrap; }
                                 HorizontalLayout {
                                     spacing: 8px;
-                                    Button { text: "导出全部配置到文本框"; clicked => { root.export-backup(); } }
-                                    Button { text: "从文本框导入恢复"; primary: true; clicked => { root.import-backup(); } }
+                                    Button { text: root.compact ? "导出配置" : "导出全部配置到文本框"; horizontal-stretch: 1; clicked => { root.export-backup(); } }
+                                    Button { text: root.compact ? "导入恢复" : "从文本框导入恢复"; primary: true; horizontal-stretch: 1; clicked => { root.import-backup(); } }
                                 }
                                 TextEdit { height: 110px; text <=> root.backup-json-text; }
                             }
@@ -562,26 +758,61 @@ export component MainWindow inherits Window {
                             VerticalLayout {
                                 padding: 14px;
                                 spacing: 8px;
-                                HorizontalLayout {
+                                if !root.compact: HorizontalLayout {
+                                    spacing: 8px;
                                     alignment: space-between;
-                                    Text { text: "8 套远程黑白名单规则库（防 HTML 损坏校验 + 热重载不断网）"; color: #f8fafc; font-size: 14px; font-weight: 700; }
+                                    Text {
+                                        text: "8 套远程黑白名单规则库（防 HTML 损坏校验 + 热重载不断网）";
+                                        color: #f8fafc;
+                                        font-size: 14px;
+                                        font-weight: 700;
+                                        wrap: word-wrap;
+                                        horizontal-stretch: 1;
+                                        vertical-alignment: center;
+                                    }
                                     Button { text: "一键更新全部"; primary: true; clicked => { root.update-all-rules(); } }
                                 }
+                                if root.compact: VerticalLayout {
+                                    spacing: 8px;
+                                    Text {
+                                        text: "8 套远程黑白名单规则库（防 HTML 损坏 + 热重载不断网）";
+                                        color: #f8fafc;
+                                        font-size: 14px;
+                                        font-weight: 700;
+                                        wrap: word-wrap;
+                                    }
+                                    Button { text: "一键更新全部"; primary: true; clicked => { root.update-all-rules(); } }
+                                }
+
                                 for r in root.rule-rows: Rectangle {
                                     background: #0f172a;
                                     border-radius: 6px;
-                                    HorizontalLayout {
+                                    VerticalLayout {
                                         padding: 8px;
-                                        spacing: 8px;
-                                        alignment: space-between;
-                                        VerticalLayout {
-                                            Text { text: r.label; color: #f8fafc; font-size: 12px; font-weight: 600; }
-                                            Text { text: "条目: " + r.entries + "  |  更新: " + r.updated-at; color: #94a3b8; font-size: 11px; }
+                                        spacing: 6px;
+                                        if !root.compact: HorizontalLayout {
+                                            spacing: 8px;
+                                            alignment: space-between;
+                                            VerticalLayout {
+                                                horizontal-stretch: 1;
+                                                Text { text: r.label; color: #f8fafc; font-size: 12px; font-weight: 600; wrap: word-wrap; }
+                                                Text { text: "条目: " + r.entries + "  |  更新: " + r.updated-at; color: #94a3b8; font-size: 11px; wrap: word-wrap; }
+                                            }
+                                            HorizontalLayout {
+                                                spacing: 6px;
+                                                Button { text: "更新"; clicked => { root.update-single-rule(r.key); } }
+                                                Button { text: "回滚"; enabled: r.has-backup; clicked => { root.rollback-single-rule(r.key); } }
+                                            }
                                         }
-                                        HorizontalLayout {
+                                        if root.compact: VerticalLayout {
                                             spacing: 6px;
-                                            Button { text: "更新"; clicked => { root.update-single-rule(r.key); } }
-                                            Button { text: "回滚"; enabled: r.has-backup; clicked => { root.rollback-single-rule(r.key); } }
+                                            Text { text: r.label; color: #f8fafc; font-size: 12px; font-weight: 600; wrap: word-wrap; }
+                                            Text { text: "条目: " + r.entries + "  |  更新: " + r.updated-at; color: #94a3b8; font-size: 11px; wrap: word-wrap; }
+                                            HorizontalLayout {
+                                                spacing: 6px;
+                                                Button { text: "更新"; horizontal-stretch: 1; clicked => { root.update-single-rule(r.key); } }
+                                                Button { text: "回滚"; enabled: r.has-backup; horizontal-stretch: 1; clicked => { root.rollback-single-rule(r.key); } }
+                                            }
                                         }
                                     }
                                 }
@@ -595,12 +826,12 @@ export component MainWindow inherits Window {
                             VerticalLayout {
                                 padding: 14px;
                                 spacing: 8px;
-                                Text { text: "本地手动白名单 / 黑名单（保存即时热重载）"; color: #f8fafc; font-size: 14px; font-weight: 700; }
-                                Text { text: "本地直连白名单 (custom_direct.txt)"; color: #94a3b8; font-size: 12px; }
+                                Text { text: "本地手动白名单 / 黑名单（保存即时热重载）"; color: #f8fafc; font-size: 14px; font-weight: 700; wrap: word-wrap; }
+                                Text { text: "本地直连白名单 (custom_direct.txt)"; color: #94a3b8; font-size: 12px; wrap: word-wrap; }
                                 TextEdit { height: 76px; text <=> root.custom-direct; }
-                                Text { text: "本地代理黑名单 (custom_proxy.txt)"; color: #94a3b8; font-size: 12px; }
+                                Text { text: "本地代理黑名单 (custom_proxy.txt)"; color: #94a3b8; font-size: 12px; wrap: word-wrap; }
                                 TextEdit { height: 76px; text <=> root.custom-proxy; }
-                                Text { text: "本地屏蔽黑名单 (custom_block.txt)"; color: #94a3b8; font-size: 12px; }
+                                Text { text: "本地屏蔽黑名单 (custom_block.txt)"; color: #94a3b8; font-size: 12px; wrap: word-wrap; }
                                 TextEdit { height: 64px; text <=> root.custom-block; }
                                 Button { text: "保存黑白名单与订阅 URL 并热重载"; primary: true; clicked => { root.save-custom-rules(); } }
                             }
@@ -612,20 +843,30 @@ export component MainWindow inherits Window {
                         spacing: 14px;
                         Card {
                             VerticalLayout {
-                                padding: 16px;
+                                padding: root.compact ? 14px : 16px;
                                 spacing: 10px;
                                 Text { text: "版本同步与自动更新"; color: #f8fafc; font-size: 15px; font-weight: 700; }
                                 Text { text: root.upd-version-info; color: #38bdf8; font-size: 12px; wrap: word-wrap; }
-                                HorizontalLayout {
+                                if !root.compact: HorizontalLayout {
                                     spacing: 8px;
                                     Button { text: "检查最新版本"; clicked => { root.check-updates(); } }
                                     if !root.is-android: Button { text: "热更新 naive 内核"; primary: true; clicked => { root.update-naive-core(); } }
                                     Button { text: "更新全部黑白名单"; clicked => { root.update-all-rules(); } }
                                     Button { text: root.is-android ? "下载并安装新版 APK" : "获取新版客户端"; clicked => { root.update-app-ota(); } }
                                 }
+                                if root.compact: VerticalLayout {
+                                    spacing: 8px;
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        Button { text: "检查最新版本"; horizontal-stretch: 1; clicked => { root.check-updates(); } }
+                                        Button { text: "更新黑白名单"; horizontal-stretch: 1; clicked => { root.update-all-rules(); } }
+                                    }
+                                    if !root.is-android: Button { text: "热更新 naive 内核"; primary: true; clicked => { root.update-naive-core(); } }
+                                    Button { text: root.is-android ? "下载并安装新版 APK" : "获取新版客户端"; primary: root.is-android; clicked => { root.update-app-ota(); } }
+                                }
                                 LineEdit { placeholder-text: "GitHub 仓库 (PixelCatICU/naive-uot-client)"; text <=> root.upd-github-repo; }
                                 LineEdit { placeholder-text: "GitHub 镜像加速前缀 (可选，如 https://gh-proxy.com/)"; text <=> root.upd-github-proxy; }
-                                CheckBox { text: "更新时优先经本地运行中的代理通道下载"; checked <=> root.upd-use-local-proxy; }
+                                SettingToggle { label: "更新时优先经本地运行中的代理通道下载"; checked <=> root.upd-use-local-proxy; }
                                 Button { text: "保存更新配置"; clicked => { root.save-update-settings(); } }
                             }
                         }
@@ -634,12 +875,25 @@ export component MainWindow inherits Window {
                     // ================= TAB 5: LOGS =================
                     if root.active-tab == 5: VerticalLayout {
                         spacing: 12px;
-                        HorizontalLayout {
+                        if !root.compact: HorizontalLayout {
                             spacing: 8px;
                             Button { text: "路由引擎日志"; primary: root.log-tab == 0; clicked => { root.log-tab = 0; root.switch-log-tab(0); } }
                             Button { text: "Naive 内核日志"; primary: root.log-tab == 1; clicked => { root.log-tab = 1; root.switch-log-tab(1); } }
                             Button { text: "更新日志"; primary: root.log-tab == 2; clicked => { root.log-tab = 2; root.switch-log-tab(2); } }
                             Button { text: "清空"; clicked => { root.clear-logs(); } }
+                        }
+                        if root.compact: VerticalLayout {
+                            spacing: 8px;
+                            HorizontalLayout {
+                                spacing: 8px;
+                                Button { text: "路由日志"; primary: root.log-tab == 0; horizontal-stretch: 1; clicked => { root.log-tab = 0; root.switch-log-tab(0); } }
+                                Button { text: "内核日志"; primary: root.log-tab == 1; horizontal-stretch: 1; clicked => { root.log-tab = 1; root.switch-log-tab(1); } }
+                            }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                Button { text: "更新日志"; primary: root.log-tab == 2; horizontal-stretch: 1; clicked => { root.log-tab = 2; root.switch-log-tab(2); } }
+                                Button { text: "清空日志"; horizontal-stretch: 1; clicked => { root.clear-logs(); } }
+                            }
                         }
                         Card {
                             VerticalLayout {
@@ -665,12 +919,12 @@ export component MainWindow inherits Window {
             HorizontalLayout {
                 padding: 4px;
                 spacing: 4px;
-                NavBtn { label: "总览"; active: root.active-tab == 0; clicked => { root.active-tab = 0; } }
-                NavBtn { label: "节点"; active: root.active-tab == 1; clicked => { root.active-tab = 1; } }
-                NavBtn { label: "设置"; active: root.active-tab == 2; clicked => { root.active-tab = 2; } }
-                NavBtn { label: "名单"; active: root.active-tab == 3; clicked => { root.active-tab = 3; } }
-                NavBtn { label: "更新"; active: root.active-tab == 4; clicked => { root.active-tab = 4; } }
-                NavBtn { label: "日志"; active: root.active-tab == 5; clicked => { root.active-tab = 5; } }
+                NavBtn { label: "总览"; horizontal-stretch: 1; active: root.active-tab == 0; clicked => { root.active-tab = 0; } }
+                NavBtn { label: "节点"; horizontal-stretch: 1; active: root.active-tab == 1; clicked => { root.active-tab = 1; } }
+                NavBtn { label: "设置"; horizontal-stretch: 1; active: root.active-tab == 2; clicked => { root.active-tab = 2; } }
+                NavBtn { label: "名单"; horizontal-stretch: 1; active: root.active-tab == 3; clicked => { root.active-tab = 3; } }
+                NavBtn { label: "更新"; horizontal-stretch: 1; active: root.active-tab == 4; clicked => { root.active-tab = 4; } }
+                NavBtn { label: "日志"; horizontal-stretch: 1; active: root.active-tab == 5; clicked => { root.active-tab = 5; } }
             }
         }
     }

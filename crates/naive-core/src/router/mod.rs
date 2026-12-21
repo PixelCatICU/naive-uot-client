@@ -98,7 +98,7 @@ impl RuleEngine {
         if cfg.rules.enable_gfwlist {
             engine.gfwlist.load_file(rules_dir.join("gfwlist.txt"));
         }
-        if cfg.rules.enable_adblock {
+        if cfg.rules.enable_adblock && cfg.dns.adblock_enabled {
             engine.block_domains.load_file(rules_dir.join("adblock.txt"));
         }
         let adblock_count = engine.block_domains.len();

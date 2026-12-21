@@ -59,7 +59,7 @@ pub async fn dial_direct_tcp(
 
     match sock.connect(&addr.into()) {
         Ok(()) => {}
-        Err(e) if e.raw_os_error() == Some(libc::EINPROGRESS) || e.kind() == io::ErrorKind::WouldBlock => {}
+        Err(e) if is_in_progress(&e) => {}
         Err(e) => return Err(e),
     }
 
@@ -72,6 +72,23 @@ pub async fn dial_direct_tcp(
         return Err(err);
     }
     Ok(stream)
+}
+
+#[cfg(unix)]
+fn is_in_progress(e: &io::Error) -> bool {
+    e.raw_os_error() == Some(libc::EINPROGRESS) || e.kind() == io::ErrorKind::WouldBlock
+}
+
+#[cfg(windows)]
+fn is_in_progress(e: &io::Error) -> bool {
+    // WSAEWOULDBLOCK (10035) or WSAEINPROGRESS (10036)
+    e.kind() == io::ErrorKind::WouldBlock
+        || matches!(e.raw_os_error(), Some(10035) | Some(10036))
+}
+
+#[cfg(not(any(unix, windows)))]
+fn is_in_progress(e: &io::Error) -> bool {
+    e.kind() == io::ErrorKind::WouldBlock
 }
 
 /// Create a direct outbound UDP socket with SO_MARK applied to bypass TUN/TProxy rules.

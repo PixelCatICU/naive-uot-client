@@ -62,14 +62,22 @@ fn write_socksaddr(buf: &mut Vec<u8>, addr: &TargetAddr) -> io::Result<()> {
             buf.extend_from_slice(&v4.port().to_be_bytes());
         }
         TargetAddr::Ip(SocketAddr::V6(v6)) => {
-            buf.push(SOCKS_ATYP_IPV6);
-            buf.extend_from_slice(&v6.ip().octets());
+            if let Some(v4) = v6.ip().to_ipv4_mapped() {
+                buf.push(SOCKS_ATYP_IPV4);
+                buf.extend_from_slice(&v4.octets());
+            } else {
+                buf.push(SOCKS_ATYP_IPV6);
+                buf.extend_from_slice(&v6.ip().octets());
+            }
             buf.extend_from_slice(&v6.port().to_be_bytes());
         }
         TargetAddr::Domain(host, port) => {
             let hb = host.as_bytes();
-            if hb.len() > 255 {
-                return Err(io::Error::new(io::ErrorKind::InvalidInput, "FQDN too long"));
+            if hb.is_empty() || hb.len() > 255 {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!("invalid FQDN length: {}", hb.len()),
+                ));
             }
             buf.push(SOCKS_ATYP_FQDN);
             buf.push(hb.len() as u8);
@@ -103,6 +111,12 @@ async fn read_socksaddr<R: AsyncRead + Unpin>(reader: &mut R) -> io::Result<Targ
         SOCKS_ATYP_FQDN => {
             let mut len = [0u8; 1];
             reader.read_exact(&mut len).await?;
+            if len[0] == 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "empty FQDN in UoT header",
+                ));
+            }
             let mut domain = vec![0u8; len[0] as usize];
             reader.read_exact(&mut domain).await?;
             let mut port_b = [0u8; 2];
@@ -151,8 +165,11 @@ pub async fn write_uot_packet<W: AsyncWrite + Unpin>(
             }
             TargetAddr::Domain(host, port) => {
                 let hb = host.as_bytes();
-                if hb.len() > 255 {
-                    return Err(io::Error::new(io::ErrorKind::InvalidInput, "FQDN too long"));
+                if hb.is_empty() || hb.len() > 255 {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        format!("invalid FQDN length: {}", hb.len()),
+                    ));
                 }
                 frame.push(UOT_ADDR_FQDN);
                 frame.push(hb.len() as u8);
@@ -197,6 +214,12 @@ pub async fn read_uot_packet<R: AsyncRead + Unpin>(
             UOT_ADDR_FQDN => {
                 let mut len = [0u8; 1];
                 reader.read_exact(&mut len).await?;
+                if len[0] == 0 {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "empty FQDN in UoT packet",
+                    ));
+                }
                 let mut domain = vec![0u8; len[0] as usize];
                 reader.read_exact(&mut domain).await?;
                 let mut port_b = [0u8; 2];
@@ -217,6 +240,12 @@ pub async fn read_uot_packet<R: AsyncRead + Unpin>(
     let mut len_b = [0u8; 2];
     reader.read_exact(&mut len_b).await?;
     let payload_len = u16::from_be_bytes(len_b) as usize;
+    if payload_len > MAX_UDP_PAYLOAD {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("UoT payload exceeds max UDP size: {payload_len}"),
+        ));
+    }
     let mut payload = vec![0u8; payload_len];
     if payload_len > 0 {
         reader.read_exact(&mut payload).await?;
@@ -258,7 +287,9 @@ impl UotConn {
         if version == 2 {
             let unspec = TargetAddr::Ip(SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0));
             let hdr = encode_v2_request(false, &unspec)?;
-            stream.write_all(&hdr).await?;
+            tokio::time::timeout(timeout, stream.write_all(&hdr))
+                .await
+                .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "UoT v2 header write timeout"))??;
         }
 
         Ok(Self {
@@ -296,7 +327,9 @@ impl UotConn {
         let is_connect = version == 2;
         if is_connect {
             let hdr = encode_v2_request(true, &dest)?;
-            stream.write_all(&hdr).await?;
+            tokio::time::timeout(timeout, stream.write_all(&hdr))
+                .await
+                .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "UoT v2 header write timeout"))??;
         }
 
         Ok(Self {
