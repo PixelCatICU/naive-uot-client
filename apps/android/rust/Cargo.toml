@@ -16,3 +16,8 @@ naive-ui = { path = "../../../crates/naive-ui" }
 serde_json = "1"
 slint = { version = "1.9", default-features = false, features = ["compat-1-2", "std", "backend-android-activity-06", "renderer-femtovg", "renderer-software"] }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
+
+[profile.release]
+opt-level = "z"
+lto = "thin"
+strip = true
