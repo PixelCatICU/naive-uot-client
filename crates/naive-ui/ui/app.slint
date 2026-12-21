@@ -1,4 +1,4 @@
-import { Button, CheckBox, LineEdit, ScrollView, Switch, TextEdit } from "std-widgets.slint";
+import { LineEdit, Palette, ScrollView, TextEdit } from "std-widgets.slint";
 
 export struct NodeRow {
     id: string,
@@ -9,6 +9,7 @@ export struct NodeRow {
     is-active: bool,
     is-backup: bool,
     latency: string,
+    latency-level: int, // 0=idle, 1=testing, 2=good(<150ms), 3=warn(150-349ms), 4=fail/slow
 }
 
 export struct RuleRow {
@@ -19,15 +20,701 @@ export struct RuleRow {
     has-backup: bool,
 }
 
-component NavBtn inherits Rectangle {
+global SrTheme {
+    out property <color> canvas-mobile: #000000;
+    out property <color> canvas-desktop: #0a0c12;
+    out property <color> sidebar-bg: #0d1017;
+    out property <color> bar-bg: #0d1017;
+    out property <color> card: #161922;
+    out property <color> card-hover: #1f2430;
+    out property <color> card-inset: #10131b;
+    out property <color> control-bg: #222736;
+    out property <color> hairline: #252a38;
+    out property <color> blue: #0a84ff;
+    out property <color> blue-hover: #3399ff;
+    out property <color> blue-soft: #0a84ff24;
+    out property <color> green: #30d158;
+    out property <color> green-soft: #30d15824;
+    out property <color> amber: #ff9f0a;
+    out property <color> amber-soft: #ff9f0a24;
+    out property <color> red: #ff453a;
+    out property <color> red-soft: #ff453a22;
+    out property <color> switch-off: #343948;
+    out property <color> text-primary: #f8fafc;
+    out property <color> text-secondary: #8e97a8;
+    out property <color> text-muted: #636d7f;
+}
+
+// ================= CRISP VECTOR PATH ICONS (NO EMOJI) =================
+
+component IconRocket inherits Rectangle {
+    in property <color> tint: SrTheme.text-secondary;
+    width: 20px;
+    height: 20px;
+    background: transparent;
+
+    Path {
+        width: parent.width;
+        height: parent.height;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        fill: transparent;
+        stroke: root.tint;
+        stroke-width: 1.8px;
+        commands: "M 14.5 3.5 C 17.5 3.5 20.5 3.5 20.5 3.5 C 20.5 3.5 20.5 6.5 20.5 9.5 C 20.5 12.2 16.8 16.0 13.0 17.8 L 6.2 11.0 C 8.0 7.2 11.8 3.5 14.5 3.5 Z M 6.2 11.0 L 3.5 12.6 L 5.2 15.2 L 8.6 15.2 M 13.0 17.8 L 11.4 20.5 L 8.8 18.8 L 8.8 15.4 M 5.8 18.2 L 3.5 20.5";
+    }
+
+    Rectangle {
+        x: parent.width * 0.56;
+        y: parent.height * 0.27;
+        width: 3.5px;
+        height: 3.5px;
+        border-radius: 1.75px;
+        background: root.tint;
+    }
+}
+
+component IconSliders inherits Rectangle {
+    in property <color> tint: SrTheme.text-secondary;
+    width: 20px;
+    height: 20px;
+    background: transparent;
+
+    Path {
+        width: parent.width;
+        height: parent.height;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        fill: transparent;
+        stroke: root.tint;
+        stroke-width: 1.8px;
+        commands: "M 3 6 H 8 M 12 6 H 21 M 10 3.8 V 8.2 M 3 12 H 14 M 18 12 H 21 M 16 9.8 V 14.2 M 3 18 H 6 M 10 18 H 21 M 8 15.8 V 20.2";
+    }
+}
+
+component IconPulse inherits Rectangle {
+    in property <color> tint: SrTheme.text-secondary;
+    width: 20px;
+    height: 20px;
+    background: transparent;
+
+    Path {
+        width: parent.width;
+        height: parent.height;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        fill: transparent;
+        stroke: root.tint;
+        stroke-width: 1.9px;
+        commands: "M 2.5 12.5 H 6.5 L 9.5 5.2 L 13.5 18.8 L 16.5 10.5 L 18.5 12.5 H 21.5";
+    }
+}
+
+component IconGear inherits Rectangle {
+    in property <color> tint: SrTheme.text-secondary;
+    width: 20px;
+    height: 20px;
+    background: transparent;
+
+    Path {
+        width: parent.width;
+        height: parent.height;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        fill: transparent;
+        stroke: root.tint;
+        stroke-width: 1.7px;
+        commands: "M 10.6 2.5 L 13.4 2.5 L 14.0 4.8 L 15.8 5.6 L 17.8 4.3 L 19.7 6.2 L 18.4 8.2 L 19.2 10.0 L 21.5 10.6 L 21.5 13.4 L 19.2 14.0 L 18.4 15.8 L 19.7 17.8 L 17.8 19.7 L 15.8 18.4 L 14.0 19.2 L 13.4 21.5 L 10.6 21.5 L 10.0 19.2 L 8.2 18.4 L 6.2 19.7 L 4.3 17.8 L 5.6 15.8 L 4.8 14.0 L 2.5 13.4 L 2.5 10.6 L 4.8 10.0 L 5.6 8.2 L 4.3 6.2 L 6.2 4.3 L 8.2 5.6 L 10.0 4.8 Z";
+    }
+
+    Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: 6.4px;
+        height: 6.4px;
+        border-radius: 3.2px;
+        border-width: 1.7px;
+        border-color: root.tint;
+        background: transparent;
+    }
+}
+
+component IconScan inherits Rectangle {
+    in property <color> tint: SrTheme.blue;
+    width: 20px;
+    height: 20px;
+    background: transparent;
+
+    Path {
+        width: parent.width;
+        height: parent.height;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        fill: transparent;
+        stroke: root.tint;
+        stroke-width: 1.9px;
+        commands: "M 4 8.5 V 5.5 Q 4 4 5.5 4 H 8.5 M 15.5 4 H 18.5 Q 20 4 20 5.5 V 8.5 M 20 15.5 V 18.5 Q 20 20 18.5 20 H 15.5 M 8.5 20 H 5.5 Q 4 20 4 18.5 V 15.5 M 6 12 H 18";
+    }
+}
+
+component IconPlus inherits Rectangle {
+    in property <color> tint: SrTheme.blue;
+    width: 20px;
+    height: 20px;
+    background: transparent;
+
+    Path {
+        width: parent.width;
+        height: parent.height;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        fill: transparent;
+        stroke: root.tint;
+        stroke-width: 2.1px;
+        commands: "M 12 4.5 V 19.5 M 4.5 12 H 19.5";
+    }
+}
+
+component IconChevron inherits Rectangle {
+    in property <color> tint: SrTheme.text-muted;
+    in property <bool> expanded: false;
+    width: 14px;
+    height: 14px;
+    background: transparent;
+
+    if !root.expanded: Path {
+        width: parent.width;
+        height: parent.height;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        fill: transparent;
+        stroke: root.tint;
+        stroke-width: 2.2px;
+        commands: "M 9 5.5 L 15.5 12 L 9 18.5";
+    }
+    if root.expanded: Path {
+        width: parent.width;
+        height: parent.height;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        fill: transparent;
+        stroke: root.tint;
+        stroke-width: 2.2px;
+        commands: "M 5.5 9 L 12 15.5 L 18.5 9";
+    }
+}
+
+component IconBolt inherits Rectangle {
+    in property <color> tint: SrTheme.blue;
+    width: 18px;
+    height: 18px;
+    background: transparent;
+
+    Path {
+        width: parent.width;
+        height: parent.height;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        fill: transparent;
+        stroke: root.tint;
+        stroke-width: 1.9px;
+        commands: "M 13.5 2.5 L 4.5 13.5 H 11.5 L 10.5 21.5 L 19.5 10.5 H 12.5 Z";
+    }
+}
+
+component IconGlobe inherits Rectangle {
+    in property <color> tint: SrTheme.blue;
+    width: 18px;
+    height: 18px;
+    background: transparent;
+
+    Path {
+        width: parent.width;
+        height: parent.height;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        fill: transparent;
+        stroke: root.tint;
+        stroke-width: 1.7px;
+        commands: "M 12 3 A 9 9 0 1 0 12 21 A 9 9 0 1 0 12 3 Z M 3.5 12 H 20.5 M 12 3 C 14.8 6 14.8 18 12 21 M 12 3 C 9.2 6 9.2 18 12 21";
+    }
+}
+
+component IconCheck inherits Rectangle {
+    in property <color> tint: SrTheme.blue;
+    width: 16px;
+    height: 16px;
+    background: transparent;
+
+    Path {
+        width: parent.width;
+        height: parent.height;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        fill: transparent;
+        stroke: root.tint;
+        stroke-width: 2.4px;
+        commands: "M 5 12.5 L 9.8 17.3 L 19 7.5";
+    }
+}
+
+component IconClose inherits Rectangle {
+    in property <color> tint: SrTheme.text-secondary;
+    width: 16px;
+    height: 16px;
+    background: transparent;
+
+    Path {
+        width: parent.width;
+        height: parent.height;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        fill: transparent;
+        stroke: root.tint;
+        stroke-width: 2.1px;
+        commands: "M 6 6 L 18 18 M 18 6 L 6 18";
+    }
+}
+
+component IconInfoCircle inherits Rectangle {
+    in property <bool> active: false;
+    callback clicked;
+
+    width: 30px;
+    height: 30px;
+    border-radius: 15px;
+    background: ta.has-hover ? SrTheme.blue-soft : transparent;
+
+    ta := TouchArea {
+        clicked => { root.clicked(); }
+    }
+
+    Rectangle {
+        x: 4px;
+        y: 4px;
+        width: 22px;
+        height: 22px;
+        border-radius: 11px;
+        border-width: 1.5px;
+        border-color: SrTheme.blue;
+        background: root.active ? SrTheme.blue : transparent;
+
+        Path {
+            width: parent.width;
+            height: parent.height;
+            viewbox-x: 0;
+            viewbox-y: 0;
+            viewbox-width: 24;
+            viewbox-height: 24;
+            fill: transparent;
+            stroke: root.active ? #ffffff : SrTheme.blue;
+            stroke-width: 2.3px;
+            commands: "M 12 7.2 V 8.8 M 12 11.4 V 17.0";
+        }
+    }
+}
+
+component RadioDot inherits Rectangle {
+    in property <bool> selected: false;
+    width: 18px;
+    height: 18px;
+    border-radius: 9px;
+    border-width: 1.7px;
+    border-color: root.selected ? SrTheme.blue : #4a5368;
+    background: transparent;
+
+    if root.selected: Rectangle {
+        x: 4px;
+        y: 4px;
+        width: 10px;
+        height: 10px;
+        border-radius: 5px;
+        background: SrTheme.blue;
+    }
+}
+
+// ================= iOS / SHADOWROCKET PRIMITIVES =================
+
+component IosSwitch inherits Rectangle {
+    in-out property <bool> checked: false;
+    in property <bool> controlled: false;
+    callback toggled(bool);
+
+    width: 50px;
+    height: 30px;
+    border-radius: 15px;
+    background: root.checked ? SrTheme.green : SrTheme.switch-off;
+    animate background { duration: 180ms; easing: ease-in-out; }
+
+    ta := TouchArea {
+        clicked => {
+            if !root.controlled {
+                root.checked = !root.checked;
+                root.toggled(root.checked);
+            } else {
+                root.toggled(!root.checked);
+            }
+        }
+    }
+
+    Rectangle {
+        y: 2px;
+        x: root.checked ? 22px : 2px;
+        width: 26px;
+        height: 26px;
+        border-radius: 13px;
+        background: #ffffff;
+        drop-shadow-blur: 3px;
+        drop-shadow-offset-y: 1px;
+        drop-shadow-color: #00000044;
+        animate x { duration: 180ms; easing: ease-in-out; }
+    }
+}
+
+component GroupedCard inherits Rectangle {
+    background: SrTheme.card;
+    border-radius: 12px;
+    border-width: 1px;
+    border-color: SrTheme.hairline;
+    clip: true;
+}
+
+component Hairline inherits Rectangle {
+    in property <length> inset-left: 16px;
+    height: 1px;
+    background: transparent;
+
+    Rectangle {
+        x: root.inset-left;
+        y: 0px;
+        width: max(0px, parent.width - root.inset-left);
+        height: 1px;
+        background: SrTheme.hairline;
+    }
+}
+
+component SectionHeader inherits HorizontalLayout {
+    in property <string> title;
+    padding-left: 6px;
+    padding-right: 4px;
+    padding-top: 2px;
+
+    Text {
+        text: root.title;
+        color: SrTheme.text-secondary;
+        font-size: 12px;
+        font-weight: 600;
+        vertical-alignment: center;
+        horizontal-stretch: 1;
+        overflow: elide;
+    }
+}
+
+component SrButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> primary: false;
+    in property <bool> danger: false;
+    in property <bool> enabled: true;
+    in property <bool> small: false;
+    callback clicked;
+
+    height: root.small ? 30px : 38px;
+    min-width: 0px;
+    border-radius: root.small ? 8px : 10px;
+    border-width: root.primary ? 0px : 1px;
+    border-color: root.danger ? #ff453a55 : SrTheme.hairline;
+    opacity: root.enabled ? 1.0 : 0.42;
+    background: root.primary
+        ? (ta.pressed ? #006be0 : (ta.has-hover ? SrTheme.blue-hover : SrTheme.blue))
+        : (root.danger
+            ? (ta.has-hover ? #ff453a38 : SrTheme.red-soft)
+            : (ta.has-hover ? #2a3142 : SrTheme.control-bg));
+
+    ta := TouchArea {
+        enabled: root.enabled;
+        clicked => { root.clicked(); }
+    }
+
+    HorizontalLayout {
+        padding-left: root.small ? 10px : 14px;
+        padding-right: root.small ? 10px : 14px;
+        Text {
+            text: root.label;
+            color: root.primary ? #ffffff : (root.danger ? SrTheme.red : SrTheme.text-primary);
+            font-size: root.small ? 12px : 13px;
+            font-weight: root.primary ? 700 : 600;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+}
+
+component ModePill inherits Rectangle {
+    in property <string> label;
+    in property <bool> selected;
+    in property <bool> compact: false;
+    callback clicked;
+
+    height: root.compact ? 32px : 34px;
+    min-width: 0px;
+    horizontal-stretch: 1;
+    border-radius: 9px;
+    border-width: 1px;
+    border-color: root.selected ? SrTheme.blue : SrTheme.hairline;
+    background: root.selected ? SrTheme.blue-soft : (ta.has-hover ? SrTheme.card-hover : SrTheme.card-inset);
+
+    ta := TouchArea {
+        clicked => { root.clicked(); }
+    }
+
+    HorizontalLayout {
+        padding-left: 6px;
+        padding-right: 6px;
+        Text {
+            text: root.label;
+            color: root.selected ? SrTheme.blue : SrTheme.text-secondary;
+            font-size: root.compact ? 11px : 12px;
+            font-weight: root.selected ? 700 : 500;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+}
+
+component MiniBadge inherits Rectangle {
+    in property <string> label;
+    in property <color> text-color: SrTheme.text-secondary;
+    in property <color> bg-color: SrTheme.control-bg;
+
+    height: 20px;
+    horizontal-stretch: 0;
+    border-radius: 5px;
+    background: root.bg-color;
+
+    HorizontalLayout {
+        padding-left: 6px;
+        padding-right: 6px;
+        Text {
+            text: root.label;
+            color: root.text-color;
+            font-size: 10px;
+            font-weight: 600;
+            vertical-alignment: center;
+            horizontal-alignment: center;
+        }
+    }
+}
+
+component SettingSwitchRow inherits Rectangle {
+    in property <string> title;
+    in property <string> subtitle: "";
+    in-out property <bool> checked: false;
+
+    background: ta.has-hover ? SrTheme.card-hover : transparent;
+
+    ta := TouchArea {
+        clicked => { root.checked = !root.checked; }
+    }
+
+    HorizontalLayout {
+        padding-left: 16px;
+        padding-right: 16px;
+        padding-top: 11px;
+        padding-bottom: 11px;
+        spacing: 12px;
+        alignment: space-between;
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            spacing: 2px;
+            alignment: center;
+
+            Text {
+                text: root.title;
+                color: SrTheme.text-primary;
+                font-size: 13px;
+                font-weight: 500;
+                wrap: word-wrap;
+            }
+            if root.subtitle != "": Text {
+                text: root.subtitle;
+                color: SrTheme.text-secondary;
+                font-size: 11px;
+                wrap: word-wrap;
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+            IosSwitch {
+                checked <=> root.checked;
+            }
+        }
+    }
+}
+
+component ConfigModeRow inherits Rectangle {
+    in property <string> title;
+    in property <string> desc;
+    in property <bool> selected: false;
+    callback clicked;
+
+    background: root.selected ? #0a84ff14 : (ta.has-hover ? SrTheme.card-hover : transparent);
+
+    ta := TouchArea {
+        clicked => { root.clicked(); }
+    }
+
+    HorizontalLayout {
+        padding-left: 16px;
+        padding-right: 16px;
+        padding-top: 11px;
+        padding-bottom: 11px;
+        spacing: 12px;
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            spacing: 2px;
+            Text {
+                text: root.title;
+                color: root.selected ? SrTheme.blue : SrTheme.text-primary;
+                font-size: 13px;
+                font-weight: root.selected ? 700 : 600;
+            }
+            Text {
+                text: root.desc;
+                color: SrTheme.text-secondary;
+                font-size: 11px;
+                wrap: word-wrap;
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+            width: 18px;
+            if root.selected: IconCheck { tint: SrTheme.blue; }
+        }
+    }
+}
+
+component SidebarNavItem inherits Rectangle {
+    in property <string> label;
+    in property <int> icon-kind; // 0=home, 1=config, 2=data, 3=settings
+    in property <bool> active;
+    callback clicked;
+
+    height: 40px;
+    border-radius: 10px;
+    background: root.active ? SrTheme.blue-soft : (ta.has-hover ? SrTheme.card : transparent);
+
+    ta := TouchArea {
+        clicked => { root.clicked(); }
+    }
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 10px;
+
+        VerticalLayout {
+            alignment: center;
+            if root.icon-kind == 0: IconRocket { width: 18px; height: 18px; tint: root.active ? SrTheme.blue : SrTheme.text-secondary; }
+            if root.icon-kind == 1: IconSliders { width: 18px; height: 18px; tint: root.active ? SrTheme.blue : SrTheme.text-secondary; }
+            if root.icon-kind == 2: IconPulse { width: 18px; height: 18px; tint: root.active ? SrTheme.blue : SrTheme.text-secondary; }
+            if root.icon-kind == 3: IconGear { width: 18px; height: 18px; tint: root.active ? SrTheme.blue : SrTheme.text-secondary; }
+        }
+
+        Text {
+            text: root.label;
+            color: root.active ? SrTheme.blue : SrTheme.text-primary;
+            font-size: 13px;
+            font-weight: root.active ? 700 : 500;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+            overflow: elide;
+        }
+    }
+}
+
+component MobileTabItem inherits Rectangle {
+    in property <string> label;
+    in property <int> icon-kind; // 0=home, 1=config, 2=data, 3=settings
+    in property <bool> active;
+    callback clicked;
+
+    horizontal-stretch: 1;
+    min-width: 0px;
+    background: transparent;
+
+    ta := TouchArea {
+        clicked => { root.clicked(); }
+    }
+
+    VerticalLayout {
+        alignment: center;
+        spacing: 3px;
+        padding-top: 6px;
+        padding-bottom: 6px;
+
+        HorizontalLayout {
+            alignment: center;
+            if root.icon-kind == 0: IconRocket { width: 20px; height: 20px; tint: root.active ? SrTheme.blue : SrTheme.text-secondary; }
+            if root.icon-kind == 1: IconSliders { width: 20px; height: 20px; tint: root.active ? SrTheme.blue : SrTheme.text-secondary; }
+            if root.icon-kind == 2: IconPulse { width: 20px; height: 20px; tint: root.active ? SrTheme.blue : SrTheme.text-secondary; }
+            if root.icon-kind == 3: IconGear { width: 20px; height: 20px; tint: root.active ? SrTheme.blue : SrTheme.text-secondary; }
+        }
+
+        Text {
+            text: root.label;
+            color: root.active ? SrTheme.blue : SrTheme.text-secondary;
+            font-size: 10px;
+            font-weight: root.active ? 700 : 500;
+            horizontal-alignment: center;
+            overflow: elide;
+        }
+    }
+}
+
+component SegmentItem inherits Rectangle {
     in property <string> label;
     in property <bool> active;
     callback clicked;
 
-    height: 38px;
+    height: 28px;
     min-width: 0px;
-    border-radius: 8px;
-    background: active ? #2563eb : (ta.has-hover ? #1e293b : transparent);
+    horizontal-stretch: 1;
+    border-radius: 7px;
+    background: root.active ? SrTheme.control-bg : (ta.has-hover ? #1a1f2b : transparent);
+    border-width: root.active ? 1px : 0px;
+    border-color: #363e52;
 
     ta := TouchArea {
         clicked => { root.clicked(); }
@@ -35,113 +722,100 @@ component NavBtn inherits Rectangle {
 
     Text {
         text: root.label;
-        color: active ? #ffffff : #cbd5e1;
-        font-size: 13px;
-        font-weight: active ? 700 : 500;
+        color: root.active ? SrTheme.text-primary : SrTheme.text-secondary;
+        font-size: 11px;
+        font-weight: root.active ? 700 : 500;
         horizontal-alignment: center;
         vertical-alignment: center;
         overflow: elide;
     }
 }
 
-component ModePill inherits Rectangle {
+component StatTile inherits GroupedCard {
     in property <string> label;
-    in property <bool> selected;
-    callback clicked;
+    in property <string> value;
+    in property <string> sub: "";
+    in property <color> value-color: SrTheme.text-primary;
 
-    height: 34px;
     min-width: 0px;
     horizontal-stretch: 1;
-    border-radius: 17px;
-    border-width: 1px;
-    border-color: selected ? #3b82f6 : #334155;
-    background: selected ? #1d4ed8 : (ta.has-hover ? #1e293b : #0f172a);
 
-    ta := TouchArea {
-        clicked => { root.clicked(); }
-    }
-
-    HorizontalLayout {
-        padding-left: 8px;
-        padding-right: 8px;
+    VerticalLayout {
+        padding: 13px;
+        spacing: 4px;
         Text {
             text: root.label;
-            color: selected ? #ffffff : #cbd5e1;
-            font-size: 12px;
-            font-weight: selected ? 700 : 400;
-            vertical-alignment: center;
-            horizontal-alignment: center;
+            color: SrTheme.text-secondary;
+            font-size: 11px;
+            font-weight: 600;
+            overflow: elide;
+        }
+        Text {
+            text: root.value;
+            color: root.value-color;
+            font-size: 16px;
+            font-weight: 700;
+            overflow: elide;
+        }
+        if root.sub != "": Text {
+            text: root.sub;
+            color: SrTheme.text-muted;
+            font-size: 11px;
             overflow: elide;
         }
     }
 }
 
-component SettingToggle inherits HorizontalLayout {
-    in property <string> label;
-    in-out property <bool> checked;
-    spacing: 10px;
-    alignment: space-between;
-
-    Rectangle {
-        horizontal-stretch: 1;
-        TouchArea {
-            clicked => { root.checked = !root.checked; }
-        }
-        HorizontalLayout {
-            padding-top: 4px;
-            padding-bottom: 4px;
-            Text {
-                text: root.label;
-                color: #e2e8f0;
-                font-size: 13px;
-                wrap: word-wrap;
-                vertical-alignment: center;
-                horizontal-stretch: 1;
-            }
-        }
-    }
-
-    Switch {
-        checked <=> root.checked;
-    }
-}
-
-component Card inherits Rectangle {
-    background: #111827;
-    border-radius: 12px;
-    border-width: 1px;
-    border-color: #1f2937;
-}
+// ================= MAIN WINDOW =================
 
 export component MainWindow inherits Window {
-    title: "NaiveProxy UoT Client";
+    title: "NaiveProxy UoT";
     icon: @image-url("../../../assets/icons/app-icon-256.png");
     preferred-width: 980px;
-    preferred-height: 680px;
+    preferred-height: 700px;
     min-width: 360px;
     min-height: 540px;
-    background: #0b1120;
+    background: root.compact ? SrTheme.canvas-mobile : SrTheme.canvas-desktop;
 
-    property <bool> compact: root.width < 660px;
-    in-out property <int> active-tab: 0;
+    init => {
+        Palette.color-scheme = ColorScheme.dark;
+    }
+
+    property <bool> compact: root.width < 680px;
+    in-out property <int> active-tab: 0; // 0=首页, 1=配置, 2=数据, 3=设置
     in-out property <bool> is-android: false;
     in-out property <string> toast-message: "";
 
-    // Overview state
+    // Home / UI interactive state
+    in-out property <bool> routing-picker-open: false;
+    in-out property <bool> show-add-drawer: false;
+    in-out property <int> add-drawer-mode: 0; // 0=批量导入/链接, 1=手动添加
+    in-out property <string> selected-detail-id: "";
+    in-out property <bool> testing-all-nodes: false;
+    in-out property <string> batch-test-status: "点击测速";
+
+    // Live & overview state
     in-out property <bool> proxy-running: false;
     in-out property <bool> naive-running: false;
     in-out property <string> active-node-label: "未选择节点";
-    in-out property <string> failover-label: "主节点";
+    in-out property <string> failover-label: "主节点在线";
     in-out property <string> routing-mode: "bypass-cn";
-    in-out property <string> proxy-mode: "system-proxy";
+    in-out property <string> proxy-mode: "系统代理 (免提权)";
     in-out property <string> traffic-summary: "↑ 0 B   ↓ 0 B";
     in-out property <string> conn-summary: "TCP: 0  |  UDP: 0  |  时长: 0s";
+    in-out property <string> stat-upload: "0 B";
+    in-out property <string> stat-download: "0 B";
+    in-out property <string> stat-conns: "TCP 0 · UDP 0";
+    in-out property <string> stat-uptime: "0s";
     in-out property <string> rule-summary: "大陆域名: 0 | IP: 0/0 | GFWList: 0 | 广告: 0";
     in-out property <string> naive-version: "检测中...";
-    in-out property <string> app-version: "v1.0.2";
+    in-out property <string> app-version: "v1.0.3";
     in-out property <string> probe-cn: "未测";
     in-out property <string> probe-tcp: "未测";
     in-out property <string> probe-uot: "未测";
+    in-out property <int> probe-cn-level: 0;
+    in-out property <int> probe-tcp-level: 0;
+    in-out property <int> probe-uot-level: 0;
 
     // Nodes state
     in-out property <[NodeRow]> nodes: [];
@@ -177,7 +851,7 @@ export component MainWindow inherits Window {
     in-out property <string> opt-per-app-packages: "";
     in-out property <string> backup-json-text: "";
 
-    // Routing & Lists state
+    // Config & rules state
     in-out property <[RuleRow]> rule-rows: [];
     in-out property <string> custom-direct: "";
     in-out property <string> custom-proxy: "";
@@ -190,9 +864,9 @@ export component MainWindow inherits Window {
     in-out property <string> upd-github-repo: "PixelCatICU/naive-uot-client";
     in-out property <string> upd-github-proxy: "";
     in-out property <bool> upd-use-local-proxy: true;
-    in-out property <string> upd-version-info: "点击「检查最新版本」查询 GitHub Releases";
+    in-out property <string> upd-version-info: "点击「检查更新」查询 GitHub Releases";
 
-    // Logs state
+    // Logs state (0=全部, 1=路由, 2=DNS, 3=Naive, 4=系统)
     in-out property <int> log-tab: 0;
     in-out property <string> log-text: "";
 
@@ -201,6 +875,7 @@ export component MainWindow inherits Window {
     callback select-routing-mode(string);
     callback run-probe();
     callback reload-rules();
+    callback test-all-nodes();
 
     callback add-manual-node();
     callback import-nodes-batch();
@@ -229,680 +904,1977 @@ export component MainWindow inherits Window {
     callback switch-log-tab(int);
     callback clear-logs();
 
+    pure function routing-mode-label(mode: string) -> string {
+        if mode == "global" { return "全局上网"; }
+        if mode == "proxy-foreign" { return "仅代理外网"; }
+        if mode == "bypass-cn-ip" { return "仅绕过大陆IP"; }
+        if mode == "custom" { return "纯自定义"; }
+        if mode == "direct" { return "仅本地端口"; }
+        return "绕过大陆";
+    }
+
+    pure function latency-color(level: int) -> color {
+        if level == 1 { return SrTheme.blue; }
+        if level == 2 { return SrTheme.green; }
+        if level == 3 { return SrTheme.amber; }
+        if level == 4 { return SrTheme.red; }
+        return SrTheme.text-secondary;
+    }
+
+    pure function tab-title(tab: int) -> string {
+        if tab == 1 { return "配置与分流"; }
+        if tab == 2 { return "数据与日志"; }
+        if tab == 3 { return "设置"; }
+        return "NaiveProxy UoT";
+    }
+
     VerticalLayout {
         x: 0px;
         y: 0px;
         width: root.width;
         height: root.height;
-        // Main content area + responsive navigation
+
+        // ================= MOBILE TOP iOS NAV BAR =================
+        if root.compact: Rectangle {
+            height: 50px;
+            background: SrTheme.bar-bg;
+
+            HorizontalLayout {
+                padding-left: 10px;
+                padding-right: 10px;
+                spacing: 8px;
+
+                // Left: Scan / Quick Import
+                Rectangle {
+                    width: 36px;
+                    height: 36px;
+                    border-radius: 10px;
+                    background: scan-ta.has-hover ? SrTheme.card-hover : transparent;
+                    scan-ta := TouchArea {
+                        clicked => {
+                            if root.is-android {
+                                root.scan-qr-android();
+                            } else {
+                                root.active-tab = 0;
+                                root.add-drawer-mode = 0;
+                                root.show-add-drawer = !root.show-add-drawer;
+                            }
+                        }
+                    }
+                    IconScan {
+                        x: 8px;
+                        y: 8px;
+                        tint: SrTheme.blue;
+                    }
+                }
+
+                // Center Title
+                Text {
+                    text: root.tab-title(root.active-tab);
+                    color: SrTheme.text-primary;
+                    font-size: 16px;
+                    font-weight: 700;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                    overflow: elide;
+                }
+
+                // Right: + Add / Import toggle
+                Rectangle {
+                    width: 36px;
+                    height: 36px;
+                    border-radius: 10px;
+                    background: plus-ta.has-hover ? SrTheme.card-hover : transparent;
+                    plus-ta := TouchArea {
+                        clicked => {
+                            root.active-tab = 0;
+                            root.show-add-drawer = !root.show-add-drawer;
+                        }
+                    }
+                    IconPlus {
+                        x: 8px;
+                        y: 8px;
+                        tint: SrTheme.blue;
+                    }
+                }
+            }
+
+            Rectangle {
+                y: parent.height - 1px;
+                width: parent.width;
+                height: 1px;
+                background: SrTheme.hairline;
+            }
+        }
+
+        // ================= MAIN CONTENT AREA =================
         HorizontalLayout {
             vertical-stretch: 1;
+            min-height: 0px;
 
-            // Desktop Sidebar (hidden on compact mobile screens)
+            // ================= DESKTOP SHADOWROCKET-MACOS SIDEBAR =================
             if !root.compact: Rectangle {
-                width: 176px;
-                background: #0f172a;
-                border-width: 1px;
-                border-color: #1e293b;
+                width: 190px;
+                background: SrTheme.sidebar-bg;
 
                 VerticalLayout {
                     padding: 14px;
                     spacing: 8px;
 
-                    Text {
-                        text: "NaiveProxy UoT";
-                        color: #f8fafc;
-                        font-size: 16px;
-                        font-weight: 800;
+                    // Brand + Status Pill
+                    HorizontalLayout {
+                        spacing: 10px;
+                        Image {
+                            source: @image-url("../../../assets/icons/app-icon-128.png");
+                            width: 34px;
+                            height: 34px;
+                        }
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            min-width: 0px;
+                            alignment: center;
+                            spacing: 2px;
+                            Text {
+                                text: "NaiveProxy";
+                                color: SrTheme.text-primary;
+                                font-size: 14px;
+                                font-weight: 800;
+                                overflow: elide;
+                            }
+                            Text {
+                                text: "UoT Client";
+                                color: SrTheme.text-secondary;
+                                font-size: 11px;
+                                font-weight: 500;
+                                overflow: elide;
+                            }
+                        }
                     }
-                    Text {
-                        text: root.proxy-running ? "● 运行中" : "○ 已停止";
-                        color: root.proxy-running ? #22c55e : #94a3b8;
-                        font-size: 12px;
-                        font-weight: 600;
+
+                    // Live Status Pill
+                    Rectangle {
+                        height: 28px;
+                        border-radius: 8px;
+                        background: root.proxy-running ? SrTheme.green-soft : SrTheme.card;
+                        border-width: 1px;
+                        border-color: root.proxy-running ? #30d15844 : SrTheme.hairline;
+
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            spacing: 7px;
+                            VerticalLayout {
+                                alignment: center;
+                                Rectangle {
+                                    width: 7px;
+                                    height: 7px;
+                                    border-radius: 3.5px;
+                                    background: root.proxy-running ? SrTheme.green : SrTheme.text-muted;
+                                }
+                            }
+                            Text {
+                                text: root.proxy-running ? "已连接" : "未连接";
+                                color: root.proxy-running ? SrTheme.green : SrTheme.text-secondary;
+                                font-size: 12px;
+                                font-weight: 700;
+                                vertical-alignment: center;
+                                horizontal-stretch: 1;
+                                overflow: elide;
+                            }
+                        }
                     }
-                    Rectangle { height: 8px; }
-                    NavBtn { label: "总览与开关"; active: root.active-tab == 0; clicked => { root.active-tab = 0; } }
-                    NavBtn { label: "节点管理"; active: root.active-tab == 1; clicked => { root.active-tab = 1; } }
-                    NavBtn { label: "代理与设置"; active: root.active-tab == 2; clicked => { root.active-tab = 2; } }
-                    NavBtn { label: "黑白名单分流"; active: root.active-tab == 3; clicked => { root.active-tab = 3; } }
-                    NavBtn { label: "自动更新"; active: root.active-tab == 4; clicked => { root.active-tab = 4; } }
-                    NavBtn { label: "运行日志"; active: root.active-tab == 5; clicked => { root.active-tab = 5; } }
+
+                    Rectangle { height: 6px; }
+
+                    SidebarNavItem {
+                        label: "首页";
+                        icon-kind: 0;
+                        active: root.active-tab == 0;
+                        clicked => { root.active-tab = 0; }
+                    }
+                    SidebarNavItem {
+                        label: "配置";
+                        icon-kind: 1;
+                        active: root.active-tab == 1;
+                        clicked => { root.active-tab = 1; }
+                    }
+                    SidebarNavItem {
+                        label: "数据";
+                        icon-kind: 2;
+                        active: root.active-tab == 2;
+                        clicked => {
+                            root.active-tab = 2;
+                            root.switch-log-tab(root.log-tab);
+                        }
+                    }
+                    SidebarNavItem {
+                        label: "设置";
+                        icon-kind: 3;
+                        active: root.active-tab == 3;
+                        clicked => { root.active-tab = 3; }
+                    }
+
                     Rectangle { vertical-stretch: 1; }
-                    Text {
-                        text: root.app-version + " · Rust";
-                        color: #64748b;
-                        font-size: 11px;
-                        horizontal-alignment: center;
+
+                    // Version Footer
+                    Rectangle {
+                        height: 1px;
+                        background: SrTheme.hairline;
                     }
+                    VerticalLayout {
+                        padding-top: 6px;
+                        spacing: 2px;
+                        Text {
+                            text: root.app-version + " · Rust";
+                            color: SrTheme.text-secondary;
+                            font-size: 11px;
+                            font-weight: 600;
+                            horizontal-alignment: center;
+                            overflow: elide;
+                        }
+                        Text {
+                            text: "naive " + root.naive-version;
+                            color: SrTheme.text-muted;
+                            font-size: 10px;
+                            horizontal-alignment: center;
+                            overflow: elide;
+                        }
+                    }
+                }
+
+                Rectangle {
+                    x: parent.width - 1px;
+                    width: 1px;
+                    height: parent.height;
+                    background: SrTheme.hairline;
                 }
             }
 
-            // Active Page Body
-            body-scroll := ScrollView {
+            // ================= RIGHT PANE (DESKTOP TOP BAR + SCROLLABLE BODY) =================
+            VerticalLayout {
                 horizontal-stretch: 1;
-                vertical-stretch: 1;
+                min-width: 0px;
 
-                VerticalLayout {
-                    width: body-scroll.visible-width;
-                    padding: root.compact ? 12px : 20px;
-                    spacing: 14px;
+                // Desktop Top Bar
+                if !root.compact: Rectangle {
+                    height: 54px;
+                    background: SrTheme.bar-bg;
 
-                    // Toast banner
-                    if root.toast-message != "": Rectangle {
-                        background: #1e3a5f;
-                        border-radius: 8px;
-                        border-width: 1px;
-                        border-color: #3b82f6;
-                        HorizontalLayout {
-                            padding: 10px;
-                            spacing: 8px;
-                            Text {
-                                text: root.toast-message;
-                                color: #e0f2fe;
-                                font-size: 12px;
-                                wrap: word-wrap;
-                                horizontal-stretch: 1;
-                                vertical-alignment: center;
+                    HorizontalLayout {
+                        padding-left: 20px;
+                        padding-right: 20px;
+                        spacing: 10px;
+
+                        Text {
+                            text: root.active-tab == 0 ? "首页" : root.tab-title(root.active-tab);
+                            color: SrTheme.text-primary;
+                            font-size: 16px;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                            horizontal-stretch: 0;
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            horizontal-stretch: 0;
+                            MiniBadge {
+                                label: root.proxy-mode;
+                                text-color: SrTheme.text-secondary;
+                                bg-color: SrTheme.card;
                             }
-                            Button {
-                                text: "×";
-                                clicked => { root.toast-message = ""; }
+                        }
+                        Rectangle {
+                            horizontal-stretch: 1;
+                            min-width: 0px;
+                            background: transparent;
+                        }
+
+                        VerticalLayout {
+                            alignment: center;
+                            horizontal-stretch: 0;
+                            SrButton {
+                                label: root.testing-all-nodes ? "测速中..." : "连通性测试";
+                                small: true;
+                                enabled: !root.testing-all-nodes;
+                                clicked => { root.test-all-nodes(); }
+                            }
+                        }
+
+                        VerticalLayout {
+                            alignment: center;
+                            horizontal-stretch: 0;
+                            SrButton {
+                                label: root.show-add-drawer ? "收起添加" : "+ 添加/导入";
+                                primary: true;
+                                small: true;
+                                clicked => {
+                                    root.active-tab = 0;
+                                    root.show-add-drawer = !root.show-add-drawer;
+                                }
                             }
                         }
                     }
 
-                    // ================= TAB 0: OVERVIEW =================
-                    if root.active-tab == 0: VerticalLayout {
+                    Rectangle {
+                        y: parent.height - 1px;
+                        width: parent.width;
+                        height: 1px;
+                        background: SrTheme.hairline;
+                    }
+                }
+
+                // Scrollable Content Area
+                body-scroll := ScrollView {
+                    horizontal-stretch: 1;
+                    vertical-stretch: 1;
+
+                    VerticalLayout {
+                        width: body-scroll.visible-width;
+                        padding: root.compact ? 12px : 20px;
                         spacing: 14px;
 
-                        Card {
-                            VerticalLayout {
-                                padding: root.compact ? 14px : 16px;
-                                spacing: 12px;
+                        // Dismissible Toast Banner
+                        if root.toast-message != "": Rectangle {
+                            background: #10243d;
+                            border-radius: 10px;
+                            border-width: 1px;
+                            border-color: #0a84ff66;
 
-                                if !root.compact: HorizontalLayout {
-                                    spacing: 12px;
-                                    alignment: space-between;
-                                    VerticalLayout {
-                                        horizontal-stretch: 1;
-                                        spacing: 4px;
-                                        Text {
-                                            text: root.proxy-running ? "代理总开关：已开启" : "代理总开关：已关闭";
-                                            color: #f8fafc;
-                                            font-size: 18px;
-                                            font-weight: 800;
-                                            wrap: word-wrap;
-                                        }
-                                        Text {
-                                            text: "当前节点: " + root.active-node-label + " (" + root.failover-label + ")";
-                                            color: #94a3b8;
-                                            font-size: 13px;
-                                            wrap: word-wrap;
-                                        }
-                                    }
-                                    Rectangle {
-                                        width: 148px;
-                                        height: 44px;
-                                        border-radius: 22px;
-                                        background: root.proxy-running ? #dc2626 : #16a34a;
-                                        TouchArea {
-                                            clicked => { root.toggle-master(); }
-                                        }
-                                        Text {
-                                            text: root.proxy-running ? "点击关闭代理" : "一键开启代理";
-                                            color: #ffffff;
-                                            font-size: 14px;
-                                            font-weight: 700;
-                                            horizontal-alignment: center;
-                                            vertical-alignment: center;
-                                        }
-                                    }
-                                }
-
-                                if root.compact: VerticalLayout {
-                                    spacing: 10px;
-                                    Text {
-                                        text: root.proxy-running ? "代理总开关：已开启" : "代理总开关：已关闭";
-                                        color: #f8fafc;
-                                        font-size: 17px;
-                                        font-weight: 800;
-                                        wrap: word-wrap;
-                                    }
-                                    Text {
-                                        text: "当前节点: " + root.active-node-label + " (" + root.failover-label + ")";
-                                        color: #94a3b8;
-                                        font-size: 12px;
-                                        wrap: word-wrap;
-                                    }
-                                    Rectangle {
-                                        height: 44px;
-                                        border-radius: 22px;
-                                        background: root.proxy-running ? #dc2626 : #16a34a;
-                                        TouchArea {
-                                            clicked => { root.toggle-master(); }
-                                        }
-                                        Text {
-                                            text: root.proxy-running ? "点击关闭代理" : "一键开启代理";
-                                            color: #ffffff;
-                                            font-size: 14px;
-                                            font-weight: 700;
-                                            horizontal-alignment: center;
-                                            vertical-alignment: center;
-                                        }
-                                    }
-                                }
+                            HorizontalLayout {
+                                padding-left: 12px;
+                                padding-right: 8px;
+                                padding-top: 9px;
+                                padding-bottom: 9px;
+                                spacing: 8px;
 
                                 Text {
-                                    text: "快捷切换分流模式：";
-                                    color: #cbd5e1;
-                                    font-size: 12px;
-                                    font-weight: 600;
-                                }
-
-                                if !root.compact: VerticalLayout {
-                                    spacing: 8px;
-                                    HorizontalLayout {
-                                        spacing: 8px;
-                                        ModePill { label: "绕过大陆"; selected: root.routing-mode == "bypass-cn"; clicked => { root.select-routing-mode("bypass-cn"); } }
-                                        ModePill { label: "全局上网"; selected: root.routing-mode == "global"; clicked => { root.select-routing-mode("global"); } }
-                                        ModePill { label: "仅代理外网"; selected: root.routing-mode == "proxy-foreign"; clicked => { root.select-routing-mode("proxy-foreign"); } }
-                                    }
-                                    HorizontalLayout {
-                                        spacing: 8px;
-                                        ModePill { label: "仅绕过CN-IP"; selected: root.routing-mode == "bypass-cn-ip"; clicked => { root.select-routing-mode("bypass-cn-ip"); } }
-                                        ModePill { label: "纯自定义"; selected: root.routing-mode == "custom"; clicked => { root.select-routing-mode("custom"); } }
-                                        ModePill { label: "仅本地端口"; selected: root.routing-mode == "direct"; clicked => { root.select-routing-mode("direct"); } }
-                                    }
-                                }
-
-                                if root.compact: VerticalLayout {
-                                    spacing: 8px;
-                                    HorizontalLayout {
-                                        spacing: 8px;
-                                        ModePill { label: "绕过大陆"; selected: root.routing-mode == "bypass-cn"; clicked => { root.select-routing-mode("bypass-cn"); } }
-                                        ModePill { label: "全局上网"; selected: root.routing-mode == "global"; clicked => { root.select-routing-mode("global"); } }
-                                    }
-                                    HorizontalLayout {
-                                        spacing: 8px;
-                                        ModePill { label: "仅代理外网"; selected: root.routing-mode == "proxy-foreign"; clicked => { root.select-routing-mode("proxy-foreign"); } }
-                                        ModePill { label: "仅绕过CN-IP"; selected: root.routing-mode == "bypass-cn-ip"; clicked => { root.select-routing-mode("bypass-cn-ip"); } }
-                                    }
-                                    HorizontalLayout {
-                                        spacing: 8px;
-                                        ModePill { label: "纯自定义"; selected: root.routing-mode == "custom"; clicked => { root.select-routing-mode("custom"); } }
-                                        ModePill { label: "仅本地端口"; selected: root.routing-mode == "direct"; clicked => { root.select-routing-mode("direct"); } }
-                                    }
-                                }
-                            }
-                        }
-
-                        Card {
-                            VerticalLayout {
-                                padding: root.compact ? 14px : 16px;
-                                spacing: 8px;
-                                Text { text: "实时状态与流量"; color: #f8fafc; font-size: 15px; font-weight: 700; }
-                                Text { text: "接管模式: " + root.proxy-mode + "   |   Naive 内核: " + (root.naive-running ? "运行中" : "未启动") + " (" + root.naive-version + ")"; color: #cbd5e1; font-size: 12px; wrap: word-wrap; }
-                                Text { text: root.traffic-summary; color: #38bdf8; font-size: 14px; font-weight: 700; wrap: word-wrap; }
-                                Text { text: root.conn-summary; color: #94a3b8; font-size: 12px; wrap: word-wrap; }
-                                Text { text: root.rule-summary; color: #94a3b8; font-size: 12px; wrap: word-wrap; }
-                            }
-                        }
-
-                        Card {
-                            VerticalLayout {
-                                padding: root.compact ? 14px : 16px;
-                                spacing: 10px;
-                                if !root.compact: HorizontalLayout {
-                                    spacing: 8px;
-                                    alignment: space-between;
-                                    Text {
-                                        text: "三项连通性实测 (直连 / TCP / UoT UDP)";
-                                        color: #f8fafc;
-                                        font-size: 14px;
-                                        font-weight: 700;
-                                        vertical-alignment: center;
-                                        wrap: word-wrap;
-                                        horizontal-stretch: 1;
-                                    }
-                                    HorizontalLayout {
-                                        spacing: 8px;
-                                        Button { text: "热重载规则"; clicked => { root.reload-rules(); } }
-                                        Button { text: "立即测速"; primary: true; clicked => { root.run-probe(); } }
-                                    }
-                                }
-                                if root.compact: VerticalLayout {
-                                    spacing: 8px;
-                                    Text {
-                                        text: "三项连通性实测 (直连 / TCP / UoT UDP)";
-                                        color: #f8fafc;
-                                        font-size: 14px;
-                                        font-weight: 700;
-                                        wrap: word-wrap;
-                                    }
-                                    HorizontalLayout {
-                                        spacing: 8px;
-                                        Button { text: "热重载规则"; horizontal-stretch: 1; clicked => { root.reload-rules(); } }
-                                        Button { text: "立即测速"; primary: true; horizontal-stretch: 1; clicked => { root.run-probe(); } }
-                                    }
-                                }
-
-                                if !root.compact: HorizontalLayout {
-                                    spacing: 12px;
-                                    Text { text: "国内直连: " + root.probe-cn; color: #cbd5e1; font-size: 12px; wrap: word-wrap; horizontal-stretch: 1; }
-                                    Text { text: "外网 TCP: " + root.probe-tcp; color: #cbd5e1; font-size: 12px; wrap: word-wrap; horizontal-stretch: 1; }
-                                    Text { text: "外网 UDP (UoT): " + root.probe-uot; color: #cbd5e1; font-size: 12px; wrap: word-wrap; horizontal-stretch: 1; }
-                                }
-                                if root.compact: VerticalLayout {
-                                    spacing: 4px;
-                                    Text { text: "国内直连: " + root.probe-cn; color: #cbd5e1; font-size: 12px; wrap: word-wrap; }
-                                    Text { text: "外网 TCP: " + root.probe-tcp; color: #cbd5e1; font-size: 12px; wrap: word-wrap; }
-                                    Text { text: "外网 UDP (UoT): " + root.probe-uot; color: #cbd5e1; font-size: 12px; wrap: word-wrap; }
-                                }
-                            }
-                        }
-                    }
-
-                    // ================= TAB 1: NODES =================
-                    if root.active-tab == 1: VerticalLayout {
-                        spacing: 14px;
-
-                        // QR popup card if open
-                        if root.qr-visible: Card {
-                            VerticalLayout {
-                                padding: root.compact ? 12px : 16px;
-                                spacing: 10px;
-                                HorizontalLayout {
-                                    spacing: 8px;
-                                    alignment: space-between;
-                                    Text {
-                                        text: "节点二维码分享: " + root.qr-title;
-                                        color: #f8fafc;
-                                        font-size: 14px;
-                                        font-weight: 700;
-                                        wrap: word-wrap;
-                                        horizontal-stretch: 1;
-                                        vertical-alignment: center;
-                                    }
-                                    Button { text: "关闭"; clicked => { root.qr-visible = false; } }
-                                }
-                                HorizontalLayout {
-                                    alignment: center;
-                                    Image {
-                                        source: root.qr-image;
-                                        width: root.compact ? 180px : 220px;
-                                        height: root.compact ? 180px : 220px;
-                                    }
-                                }
-                                LineEdit { text: root.qr-uri; read-only: true; }
-                            }
-                        }
-
-                        Card {
-                            VerticalLayout {
-                                padding: 14px;
-                                spacing: 8px;
-                                Text { text: "已保存节点列表"; color: #f8fafc; font-size: 15px; font-weight: 700; }
-                                if root.nodes.length == 0: Text {
-                                    text: "暂无节点，请在下方手动添加或批量/扫码导入。";
-                                    color: #94a3b8;
+                                    text: root.toast-message;
+                                    color: #dbeafe;
                                     font-size: 12px;
                                     wrap: word-wrap;
+                                    horizontal-stretch: 1;
+                                    vertical-alignment: center;
                                 }
-                                for node in root.nodes: Rectangle {
-                                    background: node.is-active ? #172554 : #0f172a;
-                                    border-radius: 8px;
-                                    border-width: 1px;
-                                    border-color: node.is-active ? #3b82f6 : #1e293b;
+                                Rectangle {
+                                    width: 26px;
+                                    height: 26px;
+                                    border-radius: 6px;
+                                    background: toast-ta.has-hover ? #ffffff18 : transparent;
+                                    toast-ta := TouchArea {
+                                        clicked => { root.toast-message = ""; }
+                                    }
+                                    IconClose {
+                                        x: 5px;
+                                        y: 5px;
+                                        tint: #93c5fd;
+                                    }
+                                }
+                            }
+                        }
+
+                        // ===============================================================
+                        // TAB 0: 首页 (SHADOWROCKET SIGNATURE ALL-IN-ONE HOME)
+                        // ===============================================================
+                        if root.active-tab == 0: VerticalLayout {
+                            spacing: 14px;
+
+                            // 1. Hero Master Connection Card
+                            GroupedCard {
+                                HorizontalLayout {
+                                    padding-left: 16px;
+                                    padding-right: 16px;
+                                    padding-top: 15px;
+                                    padding-bottom: 15px;
+                                    spacing: 12px;
+
+                                    // Live connection status dot with subtle halo
                                     VerticalLayout {
-                                        padding: 10px;
-                                        spacing: 6px;
+                                        alignment: center;
+                                        Rectangle {
+                                            width: 22px;
+                                            height: 22px;
+                                            border-radius: 11px;
+                                            background: root.proxy-running ? SrTheme.green-soft : #636d7f22;
+
+                                            Rectangle {
+                                                x: 6px;
+                                                y: 6px;
+                                                width: 10px;
+                                                height: 10px;
+                                                border-radius: 5px;
+                                                background: root.proxy-running ? SrTheme.green : SrTheme.text-muted;
+                                            }
+                                        }
+                                    }
+
+                                    // Status title, active node, compact traffic line
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        min-width: 0px;
+                                        spacing: 3px;
+
                                         HorizontalLayout {
                                             spacing: 8px;
+                                            Text {
+                                                text: root.proxy-running ? "已连接" : "未连接";
+                                                color: root.proxy-running ? SrTheme.green : SrTheme.text-primary;
+                                                font-size: 17px;
+                                                font-weight: 800;
+                                                vertical-alignment: center;
+                                            }
+                                            if root.proxy-running && root.failover-label == "备用节点接管": VerticalLayout {
+                                                alignment: center;
+                                                MiniBadge {
+                                                    label: "备用接管";
+                                                    text-color: SrTheme.amber;
+                                                    bg-color: SrTheme.amber-soft;
+                                                }
+                                            }
+                                        }
+
+                                        Text {
+                                            text: root.active-node-label;
+                                            color: SrTheme.text-primary;
+                                            font-size: 13px;
+                                            font-weight: 500;
+                                            overflow: elide;
+                                        }
+
+                                        Text {
+                                            text: root.traffic-summary;
+                                            color: root.proxy-running ? SrTheme.blue : SrTheme.text-secondary;
+                                            font-size: 12px;
+                                            font-weight: 600;
+                                            overflow: elide;
+                                        }
+                                    }
+
+                                    // Right-aligned iOS green master toggle switch
+                                    VerticalLayout {
+                                        alignment: center;
+                                        IosSwitch {
+                                            checked: root.proxy-running;
+                                            controlled: true;
+                                            toggled => { root.toggle-master(); }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // 2. Global Routing & Connectivity Grouped Card
+                            GroupedCard {
+                                VerticalLayout {
+                                    // Row 1: 全局路由
+                                    Rectangle {
+                                        background: route-row-ta.has-hover ? SrTheme.card-hover : transparent;
+                                        route-row-ta := TouchArea {
+                                            clicked => { root.routing-picker-open = !root.routing-picker-open; }
+                                        }
+                                        HorizontalLayout {
+                                            padding-left: 16px;
+                                            padding-right: 14px;
+                                            padding-top: 13px;
+                                            padding-bottom: 13px;
+                                            spacing: 10px;
+
+                                            VerticalLayout {
+                                                alignment: center;
+                                                IconGlobe { tint: SrTheme.blue; }
+                                            }
+                                            Text {
+                                                text: "全局路由";
+                                                color: SrTheme.text-primary;
+                                                font-size: 14px;
+                                                font-weight: 600;
+                                                vertical-alignment: center;
+                                                horizontal-stretch: 1;
+                                                overflow: elide;
+                                            }
+                                            Rectangle {
+                                                height: 24px;
+                                                horizontal-stretch: 0;
+                                                border-radius: 12px;
+                                                background: SrTheme.blue-soft;
+                                                HorizontalLayout {
+                                                    padding-left: 10px;
+                                                    padding-right: 10px;
+                                                    Text {
+                                                        text: root.routing-mode-label(root.routing-mode);
+                                                        color: SrTheme.blue;
+                                                        font-size: 12px;
+                                                        font-weight: 600;
+                                                        vertical-alignment: center;
+                                                    }
+                                                }
+                                            }
+                                            VerticalLayout {
+                                                alignment: center;
+                                                IconChevron {
+                                                    tint: SrTheme.text-muted;
+                                                    expanded: root.routing-picker-open;
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    // Inline expandable 3x2 Mode Pill Grid
+                                    if root.routing-picker-open: Rectangle {
+                                        background: SrTheme.card-inset;
+                                        VerticalLayout {
+                                            Rectangle { height: 1px; background: SrTheme.hairline; }
+                                            VerticalLayout {
+                                                padding: 12px;
+                                                spacing: 8px;
+                                                HorizontalLayout {
+                                                    spacing: 8px;
+                                                    ModePill { label: "绕过大陆"; compact: root.compact; selected: root.routing-mode == "bypass-cn"; clicked => { root.select-routing-mode("bypass-cn"); } }
+                                                    ModePill { label: "全局上网"; compact: root.compact; selected: root.routing-mode == "global"; clicked => { root.select-routing-mode("global"); } }
+                                                    ModePill { label: "仅代理外网"; compact: root.compact; selected: root.routing-mode == "proxy-foreign"; clicked => { root.select-routing-mode("proxy-foreign"); } }
+                                                }
+                                                HorizontalLayout {
+                                                    spacing: 8px;
+                                                    ModePill { label: "仅绕过大陆IP"; compact: root.compact; selected: root.routing-mode == "bypass-cn-ip"; clicked => { root.select-routing-mode("bypass-cn-ip"); } }
+                                                    ModePill { label: "纯自定义"; compact: root.compact; selected: root.routing-mode == "custom"; clicked => { root.select-routing-mode("custom"); } }
+                                                    ModePill { label: "仅本地端口"; compact: root.compact; selected: root.routing-mode == "direct"; clicked => { root.select-routing-mode("direct"); } }
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    Hairline { inset-left: 44px; }
+
+                                    // Row 2: 连通性测试
+                                    Rectangle {
+                                        background: test-row-ta.has-hover ? SrTheme.card-hover : transparent;
+                                        test-row-ta := TouchArea {
+                                            clicked => { root.test-all-nodes(); }
+                                        }
+                                        HorizontalLayout {
+                                            padding-left: 16px;
+                                            padding-right: 14px;
+                                            padding-top: 13px;
+                                            padding-bottom: 13px;
+                                            spacing: 10px;
+
+                                            VerticalLayout {
+                                                alignment: center;
+                                                IconBolt { tint: SrTheme.amber; }
+                                            }
+                                            Text {
+                                                text: "连通性测试";
+                                                color: SrTheme.text-primary;
+                                                font-size: 14px;
+                                                font-weight: 600;
+                                                vertical-alignment: center;
+                                                horizontal-stretch: 1;
+                                                overflow: elide;
+                                            }
+                                            Text {
+                                                text: root.batch-test-status;
+                                                color: root.testing-all-nodes ? SrTheme.blue : SrTheme.text-secondary;
+                                                font-size: 12px;
+                                                font-weight: 500;
+                                                vertical-alignment: center;
+                                                horizontal-stretch: 0;
+                                                overflow: elide;
+                                            }
+                                            VerticalLayout {
+                                                alignment: center;
+                                                IconChevron { tint: SrTheme.text-muted; }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // 3. QR Code Share Modal Card (inline when active)
+                            if root.qr-visible: GroupedCard {
+                                border-color: #0a84ff66;
+                                VerticalLayout {
+                                    padding: 14px;
+                                    spacing: 12px;
+
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        Text {
+                                            text: "节点二维码 · " + root.qr-title;
+                                            color: SrTheme.text-primary;
+                                            font-size: 14px;
+                                            font-weight: 700;
+                                            horizontal-stretch: 1;
+                                            vertical-alignment: center;
+                                            overflow: elide;
+                                        }
+                                        SrButton {
+                                            label: "关闭";
+                                            small: true;
+                                            clicked => { root.qr-visible = false; }
+                                        }
+                                    }
+
+                                    HorizontalLayout {
+                                        alignment: center;
+                                        Rectangle {
+                                            width: root.compact ? 196px : 228px;
+                                            height: root.compact ? 196px : 228px;
+                                            border-radius: 12px;
+                                            background: #ffffff;
+                                            Image {
+                                                x: 10px;
+                                                y: 10px;
+                                                width: parent.width - 20px;
+                                                height: parent.height - 20px;
+                                                source: root.qr-image;
+                                            }
+                                        }
+                                    }
+
+                                    LineEdit {
+                                        text: root.qr-uri;
+                                        read-only: true;
+                                        min-width: 0px;
+                                    }
+                                }
+                            }
+
+                            // 4. Collapsible + 添加 / 批量导入节点 Drawer
+                            if root.show-add-drawer: GroupedCard {
+                                border-color: #0a84ff55;
+                                VerticalLayout {
+                                    padding: 14px;
+                                    spacing: 12px;
+
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        Text {
+                                            text: "添加 / 导入节点";
+                                            color: SrTheme.text-primary;
+                                            font-size: 14px;
+                                            font-weight: 700;
+                                            horizontal-stretch: 1;
+                                            vertical-alignment: center;
+                                        }
+                                        Rectangle {
+                                            width: 28px;
+                                            height: 28px;
+                                            border-radius: 8px;
+                                            background: close-drawer-ta.has-hover ? SrTheme.card-hover : transparent;
+                                            close-drawer-ta := TouchArea {
+                                                clicked => { root.show-add-drawer = false; }
+                                            }
+                                            IconClose {
+                                                x: 6px;
+                                                y: 6px;
+                                                tint: SrTheme.text-secondary;
+                                            }
+                                        }
+                                    }
+
+                                    // 2-segment iOS Switcher (Batch Import vs Manual Form)
+                                    Rectangle {
+                                        height: 34px;
+                                        border-radius: 9px;
+                                        background: SrTheme.card-inset;
+                                        HorizontalLayout {
+                                            padding: 3px;
+                                            spacing: 3px;
+                                            SegmentItem {
+                                                label: "链接 / JSON 批量导入";
+                                                active: root.add-drawer-mode == 0;
+                                                clicked => { root.add-drawer-mode = 0; }
+                                            }
+                                            SegmentItem {
+                                                label: "手动填写节点";
+                                                active: root.add-drawer-mode == 1;
+                                                clicked => { root.add-drawer-mode = 1; }
+                                            }
+                                        }
+                                    }
+
+                                    // Batch Import Panel
+                                    if root.add-drawer-mode == 0: VerticalLayout {
+                                        spacing: 10px;
+                                        Text {
+                                            text: "支持粘贴多行 naive+https:// / naive+quic:// 链接或 PixelCatICU/forwardproxy JSON";
+                                            color: SrTheme.text-secondary;
+                                            font-size: 11px;
+                                            wrap: word-wrap;
+                                        }
+                                        TextEdit {
+                                            height: 92px;
+                                            min-width: 0px;
+                                            text <=> root.import-text;
+                                        }
+                                        HorizontalLayout {
+                                            spacing: 8px;
+                                            if root.is-android: SrButton {
+                                                label: "相机扫码导入";
+                                                horizontal-stretch: 1;
+                                                clicked => { root.scan-qr-android(); }
+                                            }
+                                            SrButton {
+                                                label: "解析并导入节点";
+                                                primary: true;
+                                                horizontal-stretch: 1;
+                                                clicked => { root.import-nodes-batch(); }
+                                            }
+                                        }
+                                    }
+
+                                    // Manual Add Panel
+                                    if root.add-drawer-mode == 1: VerticalLayout {
+                                        spacing: 10px;
+
+                                        LineEdit {
+                                            placeholder-text: "节点备注 (如 HK-UoT)";
+                                            text <=> root.form-remark;
+                                            min-width: 0px;
+                                        }
+
+                                        HorizontalLayout {
+                                            spacing: 8px;
+                                            LineEdit {
+                                                placeholder-text: "服务器域名或 IP";
+                                                text <=> root.form-server;
+                                                horizontal-stretch: 1;
+                                                min-width: 0px;
+                                            }
+                                            LineEdit {
+                                                placeholder-text: "端口";
+                                                text <=> root.form-port;
+                                                width: root.compact ? 76px : 92px;
+                                            }
+                                        }
+
+                                        if !root.compact: HorizontalLayout {
+                                            spacing: 8px;
+                                            LineEdit {
+                                                placeholder-text: "用户名";
+                                                text <=> root.form-username;
+                                                horizontal-stretch: 1;
+                                                min-width: 0px;
+                                            }
+                                            LineEdit {
+                                                placeholder-text: "密码";
+                                                text <=> root.form-password;
+                                                input-type: password;
+                                                horizontal-stretch: 1;
+                                                min-width: 0px;
+                                            }
+                                        }
+                                        if root.compact: VerticalLayout {
+                                            spacing: 8px;
+                                            LineEdit {
+                                                placeholder-text: "用户名";
+                                                text <=> root.form-username;
+                                                min-width: 0px;
+                                            }
+                                            LineEdit {
+                                                placeholder-text: "密码";
+                                                text <=> root.form-password;
+                                                input-type: password;
+                                                min-width: 0px;
+                                            }
+                                        }
+
+                                        // Protocol & UoT selectors
+                                        HorizontalLayout {
+                                            spacing: 8px;
+                                            Text {
+                                                text: "协议";
+                                                color: SrTheme.text-secondary;
+                                                font-size: 12px;
+                                                vertical-alignment: center;
+                                                width: 34px;
+                                            }
+                                            ModePill {
+                                                label: "HTTPS";
+                                                compact: true;
+                                                selected: root.form-protocol == "https";
+                                                clicked => { root.form-protocol = "https"; }
+                                            }
+                                            ModePill {
+                                                label: "QUIC";
+                                                compact: true;
+                                                selected: root.form-protocol == "quic";
+                                                clicked => { root.form-protocol = "quic"; }
+                                            }
+                                        }
+
+                                        HorizontalLayout {
+                                            spacing: 8px;
+                                            Text {
+                                                text: "UoT";
+                                                color: SrTheme.text-secondary;
+                                                font-size: 12px;
+                                                vertical-alignment: center;
+                                                width: 34px;
+                                            }
+                                            ModePill {
+                                                label: "UoT v2";
+                                                compact: true;
+                                                selected: root.form-uot == "2";
+                                                clicked => { root.form-uot = "2"; }
+                                            }
+                                            ModePill {
+                                                label: "UoT v1";
+                                                compact: true;
+                                                selected: root.form-uot == "1";
+                                                clicked => { root.form-uot = "1"; }
+                                            }
+                                            ModePill {
+                                                label: "关闭 UDP";
+                                                compact: true;
+                                                selected: root.form-uot == "0";
+                                                clicked => { root.form-uot = "0"; }
+                                            }
+                                        }
+
+                                        HorizontalLayout {
+                                            spacing: 10px;
                                             alignment: space-between;
                                             Text {
-                                                text: (node.is-active ? "● [主] " : (node.is-backup ? "◎ [备] " : "")) + node.remark + "  (" + node.protocol + " / " + node.uot + ")";
-                                                color: #f8fafc;
+                                                text: "启用流量 Padding 抗长度分析";
+                                                color: SrTheme.text-primary;
                                                 font-size: 13px;
-                                                font-weight: 700;
+                                                vertical-alignment: center;
+                                                horizontal-stretch: 1;
+                                                wrap: word-wrap;
+                                            }
+                                            IosSwitch {
+                                                checked <=> root.form-padding;
+                                            }
+                                        }
+
+                                        SrButton {
+                                            label: "保存节点";
+                                            primary: true;
+                                            clicked => { root.add-manual-node(); }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // 5. 本地节点 (Local Nodes) Inset Grouped List
+                            HorizontalLayout {
+                                padding-left: 6px;
+                                padding-right: 4px;
+                                spacing: 10px;
+
+                                Text {
+                                    text: "本地节点 (" + root.nodes.length + ")";
+                                    color: SrTheme.text-secondary;
+                                    font-size: 12px;
+                                    font-weight: 600;
+                                    vertical-alignment: center;
+                                    horizontal-stretch: 1;
+                                }
+
+                                Rectangle {
+                                    height: 24px;
+                                    horizontal-stretch: 0;
+                                    border-radius: 6px;
+                                    background: quick-test-ta.has-hover ? SrTheme.blue-soft : transparent;
+                                    quick-test-ta := TouchArea {
+                                        clicked => { root.test-all-nodes(); }
+                                    }
+                                    HorizontalLayout {
+                                        padding-left: 8px;
+                                        padding-right: 8px;
+                                        spacing: 4px;
+                                        VerticalLayout {
+                                            alignment: center;
+                                            IconBolt { width: 13px; height: 13px; tint: SrTheme.blue; }
+                                        }
+                                        Text {
+                                            text: root.testing-all-nodes ? "测速中" : "测速";
+                                            color: SrTheme.blue;
+                                            font-size: 12px;
+                                            font-weight: 600;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                }
+                            }
+
+                            GroupedCard {
+                                VerticalLayout {
+                                    if root.nodes.length == 0: VerticalLayout {
+                                        padding: 24px;
+                                        spacing: 10px;
+                                        alignment: center;
+                                        Text {
+                                            text: "暂无可用节点";
+                                            color: SrTheme.text-primary;
+                                            font-size: 14px;
+                                            font-weight: 600;
+                                            horizontal-alignment: center;
+                                        }
+                                        Text {
+                                            text: "点击右上角 + 或下方按钮导入 naive+https:// 链接、扫码或手动添加节点";
+                                            color: SrTheme.text-secondary;
+                                            font-size: 12px;
+                                            wrap: word-wrap;
+                                            horizontal-alignment: center;
+                                        }
+                                        HorizontalLayout {
+                                            alignment: center;
+                                            SrButton {
+                                                label: "+ 添加或导入节点";
+                                                primary: true;
+                                                small: true;
+                                                clicked => { root.show-add-drawer = true; }
+                                            }
+                                        }
+                                    }
+
+                                    for node[idx] in root.nodes: VerticalLayout {
+                                        if idx > 0: Hairline { inset-left: 44px; }
+
+                                        Rectangle {
+                                            background: node.is-active
+                                                ? #0a84ff14
+                                                : (node-ta.has-hover ? SrTheme.card-hover : transparent);
+
+                                            HorizontalLayout {
+                                                padding-left: 14px;
+                                                padding-right: 10px;
+                                                padding-top: 11px;
+                                                padding-bottom: 11px;
+                                                spacing: 8px;
+
+                                                // Left + Center clickable selection area
+                                                Rectangle {
+                                                    horizontal-stretch: 1;
+                                                    min-width: 0px;
+                                                    background: transparent;
+
+                                                    node-ta := TouchArea {
+                                                        clicked => { root.select-primary-node(node.id); }
+                                                    }
+
+                                                    HorizontalLayout {
+                                                        spacing: 11px;
+
+                                                        VerticalLayout {
+                                                            alignment: center;
+                                                            RadioDot { selected: node.is-active; }
+                                                        }
+
+                                                        VerticalLayout {
+                                                            horizontal-stretch: 1;
+                                                            min-width: 0px;
+                                                            spacing: 4px;
+
+                                                            Text {
+                                                                text: node.remark;
+                                                                color: SrTheme.text-primary;
+                                                                font-size: 14px;
+                                                                font-weight: 700;
+                                                                overflow: elide;
+                                                            }
+
+                                                            HorizontalLayout {
+                                                                spacing: 6px;
+                                                                Text {
+                                                                    text: node.endpoint;
+                                                                    color: SrTheme.text-secondary;
+                                                                    font-size: 11px;
+                                                                    vertical-alignment: center;
+                                                                    min-width: 0px;
+                                                                    horizontal-stretch: 0;
+                                                                    overflow: elide;
+                                                                }
+                                                                MiniBadge {
+                                                                    label: node.protocol;
+                                                                    text-color: SrTheme.text-secondary;
+                                                                    bg-color: SrTheme.control-bg;
+                                                                }
+                                                                MiniBadge {
+                                                                    label: node.uot;
+                                                                    text-color: SrTheme.blue;
+                                                                    bg-color: SrTheme.blue-soft;
+                                                                }
+                                                                if node.is-backup: MiniBadge {
+                                                                    label: "备用";
+                                                                    text-color: SrTheme.amber;
+                                                                    bg-color: SrTheme.amber-soft;
+                                                                }
+                                                                Rectangle {
+                                                                    horizontal-stretch: 1;
+                                                                    min-width: 0px;
+                                                                    background: transparent;
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+
+                                                // Right color-coded latency + circular info toggle
+                                                HorizontalLayout {
+                                                    horizontal-stretch: 0;
+                                                    spacing: 8px;
+                                                    if node.latency != "": Text {
+                                                        text: node.latency;
+                                                        color: root.latency-color(node.latency-level);
+                                                        font-size: 12px;
+                                                        font-weight: 700;
+                                                        vertical-alignment: center;
+                                                        horizontal-alignment: right;
+                                                        horizontal-stretch: 0;
+                                                    }
+                                                    VerticalLayout {
+                                                        alignment: center;
+                                                        horizontal-stretch: 0;
+                                                        IconInfoCircle {
+                                                            active: root.selected-detail-id == node.id;
+                                                            clicked => {
+                                                                root.selected-detail-id =
+                                                                    root.selected-detail-id == node.id ? "" : node.id;
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        // Inline expanded single-node action bar (toggled by ⓘ)
+                                        if root.selected-detail-id == node.id: Rectangle {
+                                            background: SrTheme.card-inset;
+                                            VerticalLayout {
+                                                Rectangle { height: 1px; background: SrTheme.hairline; }
+                                                HorizontalLayout {
+                                                    padding-left: 12px;
+                                                    padding-right: 12px;
+                                                    padding-top: 9px;
+                                                    padding-bottom: 9px;
+                                                    spacing: 6px;
+
+                                                    SrButton {
+                                                        label: "测速";
+                                                        small: true;
+                                                        horizontal-stretch: 1;
+                                                        clicked => { root.test-node(node.id); }
+                                                    }
+                                                    SrButton {
+                                                        label: node.is-backup ? "已设备用" : "设为备用";
+                                                        small: true;
+                                                        horizontal-stretch: 1;
+                                                        clicked => { root.select-backup-node(node.id); }
+                                                    }
+                                                    SrButton {
+                                                        label: "二维码";
+                                                        small: true;
+                                                        horizontal-stretch: 1;
+                                                        clicked => { root.show-node-qr(node.id); }
+                                                    }
+                                                    SrButton {
+                                                        label: "删除";
+                                                        small: true;
+                                                        danger: true;
+                                                        horizontal-stretch: 1;
+                                                        clicked => {
+                                                            root.selected-detail-id = "";
+                                                            root.delete-node(node.id);
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // ===============================================================
+                        // TAB 1: 配置 (分流模式与规则管理)
+                        // ===============================================================
+                        if root.active-tab == 1: VerticalLayout {
+                            spacing: 14px;
+
+                            // 1. Routing Mode Section
+                            HorizontalLayout {
+                                padding-left: 6px;
+                                padding-right: 4px;
+                                spacing: 8px;
+                                Text {
+                                    text: "分流策略";
+                                    color: SrTheme.text-secondary;
+                                    font-size: 12px;
+                                    font-weight: 600;
+                                    vertical-alignment: center;
+                                    horizontal-stretch: 1;
+                                }
+                                SrButton {
+                                    label: "热重载规则";
+                                    small: true;
+                                    clicked => { root.reload-rules(); }
+                                }
+                            }
+
+                            GroupedCard {
+                                VerticalLayout {
+                                    Rectangle {
+                                        background: SrTheme.card-inset;
+                                        HorizontalLayout {
+                                            padding-left: 16px;
+                                            padding-right: 16px;
+                                            padding-top: 10px;
+                                            padding-bottom: 10px;
+                                            Text {
+                                                text: root.rule-summary;
+                                                color: SrTheme.text-secondary;
+                                                font-size: 11px;
                                                 wrap: word-wrap;
                                                 horizontal-stretch: 1;
                                             }
-                                            if node.latency != "": Text {
-                                                text: node.latency;
-                                                color: node.latency == "超时/失败" ? #f87171 : #38bdf8;
-                                                font-size: 12px;
-                                                font-weight: 600;
-                                                vertical-alignment: center;
-                                            }
                                         }
-                                        Text { text: node.endpoint; color: #94a3b8; font-size: 11px; wrap: word-wrap; }
+                                    }
+                                    Rectangle { height: 1px; background: SrTheme.hairline; }
+                                    ConfigModeRow {
+                                        title: "绕过大陆";
+                                        desc: "国内域名与大陆 IP 直连，海外流量走 NaiveProxy 代理（推荐）";
+                                        selected: root.routing-mode == "bypass-cn";
+                                        clicked => { root.select-routing-mode("bypass-cn"); }
+                                    }
+                                    Hairline {}
+                                    ConfigModeRow {
+                                        title: "全局上网";
+                                        desc: "除局域网与代理服务器本身外，所有流量全部走代理";
+                                        selected: root.routing-mode == "global";
+                                        clicked => { root.select-routing-mode("global"); }
+                                    }
+                                    Hairline {}
+                                    ConfigModeRow {
+                                        title: "仅代理外网";
+                                        desc: "仅 GFWList 与自定义代理名单走代理，其余默认直连";
+                                        selected: root.routing-mode == "proxy-foreign";
+                                        clicked => { root.select-routing-mode("proxy-foreign"); }
+                                    }
+                                    Hairline {}
+                                    ConfigModeRow {
+                                        title: "仅绕过大陆IP";
+                                        desc: "仅依据大陆 IPv4/IPv6 网段直连，不依赖国内域名表";
+                                        selected: root.routing-mode == "bypass-cn-ip";
+                                        clicked => { root.select-routing-mode("bypass-cn-ip"); }
+                                    }
+                                    Hairline {}
+                                    ConfigModeRow {
+                                        title: "纯自定义";
+                                        desc: "仅依据下方自定义直连 / 代理 / 拦截规则进行分流";
+                                        selected: root.routing-mode == "custom";
+                                        clicked => { root.select-routing-mode("custom"); }
+                                    }
+                                    Hairline {}
+                                    ConfigModeRow {
+                                        title: "仅本地端口";
+                                        desc: "全部连接直接放行，仅保留本地混合端口监听";
+                                        selected: root.routing-mode == "direct";
+                                        clicked => { root.select-routing-mode("direct"); }
+                                    }
+                                }
+                            }
+
+                            // 2. 8 Remote Rulesets Section
+                            HorizontalLayout {
+                                padding-left: 6px;
+                                padding-right: 4px;
+                                spacing: 8px;
+                                Text {
+                                    text: "远程规则库 (防损坏校验 · 热重载不断网)";
+                                    color: SrTheme.text-secondary;
+                                    font-size: 12px;
+                                    font-weight: 600;
+                                    vertical-alignment: center;
+                                    horizontal-stretch: 1;
+                                    overflow: elide;
+                                }
+                                SrButton {
+                                    label: "更新全部";
+                                    primary: true;
+                                    small: true;
+                                    clicked => { root.update-all-rules(); }
+                                }
+                            }
+
+                            GroupedCard {
+                                VerticalLayout {
+                                    for r[idx] in root.rule-rows: VerticalLayout {
+                                        if idx > 0: Hairline {}
+
                                         if !root.compact: HorizontalLayout {
-                                            spacing: 6px;
-                                            Button { text: "设为主节点"; clicked => { root.select-primary-node(node.id); } }
-                                            Button { text: "设为备用"; clicked => { root.select-backup-node(node.id); } }
-                                            Button { text: "测速"; clicked => { root.test-node(node.id); } }
-                                            Button { text: "二维码"; clicked => { root.show-node-qr(node.id); } }
-                                            Button { text: "删除"; clicked => { root.delete-node(node.id); } }
-                                        }
-                                        if root.compact: VerticalLayout {
-                                            spacing: 6px;
-                                            HorizontalLayout {
-                                                spacing: 6px;
-                                                Button { text: "设为主节点"; horizontal-stretch: 1; clicked => { root.select-primary-node(node.id); } }
-                                                Button { text: "设为备用"; horizontal-stretch: 1; clicked => { root.select-backup-node(node.id); } }
-                                            }
-                                            HorizontalLayout {
-                                                spacing: 6px;
-                                                Button { text: "测速"; horizontal-stretch: 1; clicked => { root.test-node(node.id); } }
-                                                Button { text: "二维码"; horizontal-stretch: 1; clicked => { root.show-node-qr(node.id); } }
-                                                Button { text: "删除"; horizontal-stretch: 1; clicked => { root.delete-node(node.id); } }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
+                                            padding-left: 16px;
+                                            padding-right: 14px;
+                                            padding-top: 11px;
+                                            padding-bottom: 11px;
+                                            spacing: 10px;
 
-                        Card {
-                            VerticalLayout {
-                                padding: 14px;
-                                spacing: 8px;
-                                Text { text: "手动添加 NaiveProxy + UoT 节点"; color: #f8fafc; font-size: 15px; font-weight: 700; wrap: word-wrap; }
-                                HorizontalLayout {
-                                    spacing: 8px;
-                                    LineEdit { placeholder-text: "节点备注 (如 HK-UoT)"; text <=> root.form-remark; horizontal-stretch: 1; }
-                                    LineEdit { placeholder-text: "https/quic"; text <=> root.form-protocol; width: root.compact ? 92px : 120px; }
-                                }
-                                HorizontalLayout {
-                                    spacing: 8px;
-                                    LineEdit { placeholder-text: "服务器域名或 IP"; text <=> root.form-server; horizontal-stretch: 2; }
-                                    LineEdit { placeholder-text: "端口"; text <=> root.form-port; width: root.compact ? 78px : 90px; }
-                                }
-                                HorizontalLayout {
-                                    spacing: 8px;
-                                    LineEdit { placeholder-text: "用户名"; text <=> root.form-username; horizontal-stretch: 1; }
-                                    LineEdit { placeholder-text: "密码"; text <=> root.form-password; input-type: password; horizontal-stretch: 1; }
-                                }
-                                if !root.compact: HorizontalLayout {
-                                    spacing: 12px;
-                                    LineEdit { placeholder-text: "UoT版本 (2/1/0)"; text <=> root.form-uot; width: 130px; }
-                                    CheckBox { text: "启用 Padding"; checked <=> root.form-padding; }
-                                    Button { text: "保存节点"; primary: true; clicked => { root.add-manual-node(); } }
-                                }
-                                if root.compact: VerticalLayout {
-                                    spacing: 8px;
-                                    HorizontalLayout {
-                                        spacing: 8px;
-                                        LineEdit { placeholder-text: "UoT版本 (2/1/0)"; text <=> root.form-uot; horizontal-stretch: 1; }
-                                        CheckBox { text: "Padding"; checked <=> root.form-padding; }
-                                    }
-                                    Button { text: "保存节点"; primary: true; clicked => { root.add-manual-node(); } }
-                                }
-                            }
-                        }
-
-                        Card {
-                            VerticalLayout {
-                                padding: 14px;
-                                spacing: 8px;
-                                if !root.compact: HorizontalLayout {
-                                    spacing: 8px;
-                                    alignment: space-between;
-                                    Text {
-                                        text: "批量导入 (naive+https:// / PixelCatICU/forwardproxy JSON)";
-                                        color: #f8fafc;
-                                        font-size: 14px;
-                                        font-weight: 700;
-                                        wrap: word-wrap;
-                                        horizontal-stretch: 1;
-                                    }
-                                    if root.is-android: Button { text: "扫码导入"; clicked => { root.scan-qr-android(); } }
-                                }
-                                if root.compact: Text {
-                                    text: "批量导入 (naive+https:// / JSON)";
-                                    color: #f8fafc;
-                                    font-size: 14px;
-                                    font-weight: 700;
-                                    wrap: word-wrap;
-                                }
-                                TextEdit {
-                                    height: 90px;
-                                    text <=> root.import-text;
-                                }
-                                if !root.compact: Button { text: "解析并导入节点"; primary: true; clicked => { root.import-nodes-batch(); } }
-                                if root.compact: HorizontalLayout {
-                                    spacing: 8px;
-                                    if root.is-android: Button { text: "扫码导入"; horizontal-stretch: 1; clicked => { root.scan-qr-android(); } }
-                                    Button { text: "解析并导入"; primary: true; horizontal-stretch: 1; clicked => { root.import-nodes-batch(); } }
-                                }
-                            }
-                        }
-                    }
-
-                    // ================= TAB 2: SETTINGS =================
-                    if root.active-tab == 2: VerticalLayout {
-                        spacing: 14px;
-
-                        Card {
-                            VerticalLayout {
-                                padding: 14px;
-                                spacing: 10px;
-                                Text { text: "透明代理、协议与 DNS 设置"; color: #f8fafc; font-size: 15px; font-weight: 700; wrap: word-wrap; }
-                                if !root.is-android: SettingToggle {
-                                    label: "桌面端使用 TUN 虚拟网卡模式（关闭则使用免提权系统代理模式）";
-                                    checked <=> root.opt-tun-mode;
-                                }
-                                SettingToggle { label: "启用 IPv4 + IPv6 双栈全代理"; checked <=> root.opt-ipv6; }
-                                SettingToggle { label: "启用 UDP 代理 (SagerNet UoT v2/v1)"; checked <=> root.opt-udp; }
-                                SettingToggle { label: "拦截代理外网 UDP 443 (QUIC 降级 TCP HTTP/2，推荐开启)"; checked <=> root.opt-block-quic; }
-                                SettingToggle { label: "开启主备节点自动故障转移（单 naive 进程多端口）"; checked <=> root.opt-failover; }
-                                SettingToggle { label: "DNS 使用 FakeIP 模式（关闭则默认 Real-IP 无污染解析）"; checked <=> root.opt-fakeip; }
-                                SettingToggle { label: "禁用代理域名 AAAA 解析（防无 IPv6 VPS 黑洞）"; checked <=> root.opt-filter-aaaa; }
-                                SettingToggle { label: "DNS 层广告拦截 (AdBlock 返回 NXDOMAIN)"; checked <=> root.opt-adblock-dns; }
-                                SettingToggle { label: "允许局域网设备连接本地混合代理端口"; checked <=> root.opt-allow-lan; }
-                                if !root.is-android: SettingToggle { label: "关闭窗口时最小化到系统托盘（常驻极低内存）"; checked <=> root.opt-close-to-tray; }
-
-                                HorizontalLayout {
-                                    spacing: 8px;
-                                    Text { text: "本地混合端口:"; color: #cbd5e1; font-size: 12px; vertical-alignment: center; }
-                                    LineEdit { text <=> root.opt-mixed-port; width: 90px; }
-                                }
-                                HorizontalLayout {
-                                    spacing: 8px;
-                                    Text { text: "国内 DNS:"; color: #cbd5e1; font-size: 12px; vertical-alignment: center; }
-                                    LineEdit { text <=> root.opt-cn-dns; horizontal-stretch: 1; }
-                                }
-                                HorizontalLayout {
-                                    spacing: 8px;
-                                    Text { text: "海外 DNS:"; color: #cbd5e1; font-size: 12px; vertical-alignment: center; }
-                                    LineEdit { text <=> root.opt-remote-dns; horizontal-stretch: 1; }
-                                }
-
-                                if root.is-android: VerticalLayout {
-                                    spacing: 8px;
-                                    Text { text: "Android 分应用代理模式"; color: #f8fafc; font-size: 13px; font-weight: 700; wrap: word-wrap; }
-                                    HorizontalLayout {
-                                        spacing: 6px;
-                                        ModePill { label: "全部走规则"; selected: root.opt-per-app-mode == "all-apps"; clicked => { root.opt-per-app-mode = "all-apps"; } }
-                                        ModePill { label: "绕过已选"; selected: root.opt-per-app-mode == "bypass-selected"; clicked => { root.opt-per-app-mode = "bypass-selected"; } }
-                                        ModePill { label: "仅代理已选"; selected: root.opt-per-app-mode == "proxy-only-selected"; clicked => { root.opt-per-app-mode = "proxy-only-selected"; } }
-                                    }
-                                    Button { text: "选择已安装 App"; clicked => { root.pick-android-apps(); } }
-                                    LineEdit { placeholder-text: "包名列表（逗号分隔，如 com.tencent.mm）"; text <=> root.opt-per-app-packages; }
-                                }
-
-                                Button { text: "保存设置"; primary: true; clicked => { root.save-settings(); } }
-                            }
-                        }
-
-                        Card {
-                            VerticalLayout {
-                                padding: 14px;
-                                spacing: 8px;
-                                Text { text: "跨端统一 JSON 配置备份与迁移（Desktop ↔ Android）"; color: #f8fafc; font-size: 14px; font-weight: 700; wrap: word-wrap; }
-                                HorizontalLayout {
-                                    spacing: 8px;
-                                    Button { text: root.compact ? "导出配置" : "导出全部配置到文本框"; horizontal-stretch: 1; clicked => { root.export-backup(); } }
-                                    Button { text: root.compact ? "导入恢复" : "从文本框导入恢复"; primary: true; horizontal-stretch: 1; clicked => { root.import-backup(); } }
-                                }
-                                TextEdit { height: 110px; text <=> root.backup-json-text; }
-                            }
-                        }
-                    }
-
-                    // ================= TAB 3: ROUTING & LISTS =================
-                    if root.active-tab == 3: VerticalLayout {
-                        spacing: 14px;
-
-                        Card {
-                            VerticalLayout {
-                                padding: 14px;
-                                spacing: 8px;
-                                if !root.compact: HorizontalLayout {
-                                    spacing: 8px;
-                                    alignment: space-between;
-                                    Text {
-                                        text: "8 套远程黑白名单规则库（防 HTML 损坏校验 + 热重载不断网）";
-                                        color: #f8fafc;
-                                        font-size: 14px;
-                                        font-weight: 700;
-                                        wrap: word-wrap;
-                                        horizontal-stretch: 1;
-                                        vertical-alignment: center;
-                                    }
-                                    Button { text: "一键更新全部"; primary: true; clicked => { root.update-all-rules(); } }
-                                }
-                                if root.compact: VerticalLayout {
-                                    spacing: 8px;
-                                    Text {
-                                        text: "8 套远程黑白名单规则库（防 HTML 损坏 + 热重载不断网）";
-                                        color: #f8fafc;
-                                        font-size: 14px;
-                                        font-weight: 700;
-                                        wrap: word-wrap;
-                                    }
-                                    Button { text: "一键更新全部"; primary: true; clicked => { root.update-all-rules(); } }
-                                }
-
-                                for r in root.rule-rows: Rectangle {
-                                    background: #0f172a;
-                                    border-radius: 6px;
-                                    VerticalLayout {
-                                        padding: 8px;
-                                        spacing: 6px;
-                                        if !root.compact: HorizontalLayout {
-                                            spacing: 8px;
-                                            alignment: space-between;
                                             VerticalLayout {
                                                 horizontal-stretch: 1;
-                                                Text { text: r.label; color: #f8fafc; font-size: 12px; font-weight: 600; wrap: word-wrap; }
-                                                Text { text: "条目: " + r.entries + "  |  更新: " + r.updated-at; color: #94a3b8; font-size: 11px; wrap: word-wrap; }
+                                                min-width: 0px;
+                                                spacing: 2px;
+                                                Text {
+                                                    text: r.label;
+                                                    color: SrTheme.text-primary;
+                                                    font-size: 13px;
+                                                    font-weight: 600;
+                                                    overflow: elide;
+                                                }
+                                                Text {
+                                                    text: "条目: " + r.entries + "  ·  更新: " + r.updated-at;
+                                                    color: SrTheme.text-secondary;
+                                                    font-size: 11px;
+                                                    overflow: elide;
+                                                }
                                             }
                                             HorizontalLayout {
                                                 spacing: 6px;
-                                                Button { text: "更新"; clicked => { root.update-single-rule(r.key); } }
-                                                Button { text: "回滚"; enabled: r.has-backup; clicked => { root.rollback-single-rule(r.key); } }
+                                                VerticalLayout {
+                                                    alignment: center;
+                                                    SrButton {
+                                                        label: "更新";
+                                                        small: true;
+                                                        clicked => { root.update-single-rule(r.key); }
+                                                    }
+                                                }
+                                                VerticalLayout {
+                                                    alignment: center;
+                                                    SrButton {
+                                                        label: "回滚";
+                                                        small: true;
+                                                        enabled: r.has-backup;
+                                                        clicked => { root.rollback-single-rule(r.key); }
+                                                    }
+                                                }
                                             }
                                         }
+
                                         if root.compact: VerticalLayout {
-                                            spacing: 6px;
-                                            Text { text: r.label; color: #f8fafc; font-size: 12px; font-weight: 600; wrap: word-wrap; }
-                                            Text { text: "条目: " + r.entries + "  |  更新: " + r.updated-at; color: #94a3b8; font-size: 11px; wrap: word-wrap; }
+                                            padding-left: 14px;
+                                            padding-right: 14px;
+                                            padding-top: 11px;
+                                            padding-bottom: 11px;
+                                            spacing: 8px;
+
+                                            VerticalLayout {
+                                                spacing: 2px;
+                                                Text {
+                                                    text: r.label;
+                                                    color: SrTheme.text-primary;
+                                                    font-size: 13px;
+                                                    font-weight: 600;
+                                                    wrap: word-wrap;
+                                                }
+                                                Text {
+                                                    text: "条目: " + r.entries + "  ·  更新: " + r.updated-at;
+                                                    color: SrTheme.text-secondary;
+                                                    font-size: 11px;
+                                                    wrap: word-wrap;
+                                                }
+                                            }
                                             HorizontalLayout {
-                                                spacing: 6px;
-                                                Button { text: "更新"; horizontal-stretch: 1; clicked => { root.update-single-rule(r.key); } }
-                                                Button { text: "回滚"; enabled: r.has-backup; horizontal-stretch: 1; clicked => { root.rollback-single-rule(r.key); } }
+                                                spacing: 8px;
+                                                SrButton {
+                                                    label: "更新";
+                                                    small: true;
+                                                    horizontal-stretch: 1;
+                                                    clicked => { root.update-single-rule(r.key); }
+                                                }
+                                                SrButton {
+                                                    label: "回滚";
+                                                    small: true;
+                                                    enabled: r.has-backup;
+                                                    horizontal-stretch: 1;
+                                                    clicked => { root.rollback-single-rule(r.key); }
+                                                }
                                             }
                                         }
                                     }
                                 }
-                                LineEdit { placeholder-text: "自定义远程直连白名单 URL（可选）"; text <=> root.remote-whitelist-url; }
-                                LineEdit { placeholder-text: "自定义远程代理黑名单 URL（可选）"; text <=> root.remote-blacklist-url; }
-                                LineEdit { placeholder-text: "自定义远程屏蔽黑名单 URL（可选）"; text <=> root.remote-blocklist-url; }
                             }
-                        }
 
-                        Card {
-                            VerticalLayout {
-                                padding: 14px;
-                                spacing: 8px;
-                                Text { text: "本地手动白名单 / 黑名单（保存即时热重载）"; color: #f8fafc; font-size: 14px; font-weight: 700; wrap: word-wrap; }
-                                Text { text: "本地直连白名单 (custom_direct.txt)"; color: #94a3b8; font-size: 12px; wrap: word-wrap; }
-                                TextEdit { height: 76px; text <=> root.custom-direct; }
-                                Text { text: "本地代理黑名单 (custom_proxy.txt)"; color: #94a3b8; font-size: 12px; wrap: word-wrap; }
-                                TextEdit { height: 76px; text <=> root.custom-proxy; }
-                                Text { text: "本地屏蔽黑名单 (custom_block.txt)"; color: #94a3b8; font-size: 12px; wrap: word-wrap; }
-                                TextEdit { height: 64px; text <=> root.custom-block; }
-                                Button { text: "保存黑白名单与订阅 URL 并热重载"; primary: true; clicked => { root.save-custom-rules(); } }
-                            }
-                        }
-                    }
+                            // 3. Custom Rules & Remote Custom URLs
+                            SectionHeader { title: "自定义规则与远程订阅 URL"; }
 
-                    // ================= TAB 4: AUTO-UPDATE =================
-                    if root.active-tab == 4: VerticalLayout {
-                        spacing: 14px;
-                        Card {
-                            VerticalLayout {
-                                padding: root.compact ? 14px : 16px;
-                                spacing: 10px;
-                                Text { text: "版本同步与自动更新"; color: #f8fafc; font-size: 15px; font-weight: 700; }
-                                Text { text: root.upd-version-info; color: #38bdf8; font-size: 12px; wrap: word-wrap; }
-                                if !root.compact: HorizontalLayout {
-                                    spacing: 8px;
-                                    Button { text: "检查最新版本"; clicked => { root.check-updates(); } }
-                                    if !root.is-android: Button { text: "热更新 naive 内核"; primary: true; clicked => { root.update-naive-core(); } }
-                                    Button { text: "更新全部黑白名单"; clicked => { root.update-all-rules(); } }
-                                    Button { text: root.is-android ? "下载并安装新版 APK" : "获取新版客户端"; clicked => { root.update-app-ota(); } }
+                            GroupedCard {
+                                VerticalLayout {
+                                    padding: 14px;
+                                    spacing: 10px;
+
+                                    Text { text: "强制直连 (custom_direct.txt)"; color: SrTheme.text-secondary; font-size: 12px; font-weight: 600; }
+                                    TextEdit { height: 76px; min-width: 0px; text <=> root.custom-direct; }
+
+                                    Text { text: "强制代理 (custom_proxy.txt)"; color: SrTheme.text-secondary; font-size: 12px; font-weight: 600; }
+                                    TextEdit { height: 76px; min-width: 0px; text <=> root.custom-proxy; }
+
+                                    Text { text: "广告拦截 (custom_block.txt)"; color: SrTheme.text-secondary; font-size: 12px; font-weight: 600; }
+                                    TextEdit { height: 64px; min-width: 0px; text <=> root.custom-block; }
+
+                                    Rectangle { height: 1px; background: SrTheme.hairline; }
+
+                                    Text { text: "远程自定义订阅 URL（可选，每项留空则禁用）"; color: SrTheme.text-secondary; font-size: 12px; font-weight: 600; }
+                                    LineEdit { placeholder-text: "远程直连白名单 URL"; text <=> root.remote-whitelist-url; min-width: 0px; }
+                                    LineEdit { placeholder-text: "远程代理黑名单 URL"; text <=> root.remote-blacklist-url; min-width: 0px; }
+                                    LineEdit { placeholder-text: "远程屏蔽黑名单 URL"; text <=> root.remote-blocklist-url; min-width: 0px; }
+
+                                    SrButton {
+                                        label: "保存并热重载";
+                                        primary: true;
+                                        clicked => { root.save-custom-rules(); }
+                                    }
                                 }
-                                if root.compact: VerticalLayout {
-                                    spacing: 8px;
+                            }
+                        }
+
+                        // ===============================================================
+                        // TAB 2: 数据 (实时遥测、三路诊断与分段日志)
+                        // ===============================================================
+                        if root.active-tab == 2: VerticalLayout {
+                            spacing: 14px;
+
+                            SectionHeader { title: "实时流量与运行状态"; }
+
+                            // 4-Tile Telemetry Grid (4-col desktop / 2x2 mobile)
+                            if !root.compact: HorizontalLayout {
+                                spacing: 10px;
+                                StatTile {
+                                    label: "上传流量 ↑";
+                                    value: root.stat-upload;
+                                    sub: root.proxy-running ? "通道活跃" : "待机";
+                                    value-color: SrTheme.blue;
+                                }
+                                StatTile {
+                                    label: "下载流量 ↓";
+                                    value: root.stat-download;
+                                    sub: root.proxy-mode;
+                                    value-color: SrTheme.green;
+                                }
+                                StatTile {
+                                    label: "连接与时长";
+                                    value: root.stat-conns;
+                                    sub: "运行时长: " + root.stat-uptime;
+                                }
+                                StatTile {
+                                    label: "节点与内核";
+                                    value: root.active-node-label;
+                                    sub: root.failover-label + " · " + root.naive-version;
+                                    value-color: root.naive-running ? SrTheme.text-primary : SrTheme.text-secondary;
+                                }
+                            }
+
+                            if root.compact: VerticalLayout {
+                                spacing: 10px;
+                                HorizontalLayout {
+                                    spacing: 10px;
+                                    StatTile {
+                                        label: "上传流量 ↑";
+                                        value: root.stat-upload;
+                                        sub: root.proxy-running ? "通道活跃" : "待机";
+                                        value-color: SrTheme.blue;
+                                    }
+                                    StatTile {
+                                        label: "下载流量 ↓";
+                                        value: root.stat-download;
+                                        sub: root.proxy-mode;
+                                        value-color: SrTheme.green;
+                                    }
+                                }
+                                HorizontalLayout {
+                                    spacing: 10px;
+                                    StatTile {
+                                        label: "连接与时长";
+                                        value: root.stat-conns;
+                                        sub: "时长: " + root.stat-uptime;
+                                    }
+                                    StatTile {
+                                        label: "节点与内核";
+                                        value: root.active-node-label;
+                                        sub: root.failover-label + " · " + root.naive-version;
+                                        value-color: root.naive-running ? SrTheme.text-primary : SrTheme.text-secondary;
+                                    }
+                                }
+                            }
+
+                            // 3-Way Connectivity Probe Card
+                            HorizontalLayout {
+                                padding-left: 6px;
+                                padding-right: 4px;
+                                spacing: 8px;
+                                Text {
+                                    text: "三路连通性诊断";
+                                    color: SrTheme.text-secondary;
+                                    font-size: 12px;
+                                    font-weight: 600;
+                                    vertical-alignment: center;
+                                    horizontal-stretch: 1;
+                                }
+                                SrButton {
+                                    label: "三路诊断";
+                                    primary: true;
+                                    small: true;
+                                    clicked => { root.run-probe(); }
+                                }
+                            }
+
+                            GroupedCard {
+                                VerticalLayout {
+                                    HorizontalLayout {
+                                        padding-left: 16px;
+                                        padding-right: 16px;
+                                        padding-top: 12px;
+                                        padding-bottom: 12px;
+                                        spacing: 10px;
+                                        Text {
+                                            text: "国内直连";
+                                            color: SrTheme.text-primary;
+                                            font-size: 13px;
+                                            font-weight: 600;
+                                            vertical-alignment: center;
+                                            horizontal-stretch: 1;
+                                        }
+                                        Text {
+                                            text: root.probe-cn;
+                                            color: root.latency-color(root.probe-cn-level);
+                                            font-size: 12px;
+                                            font-weight: 700;
+                                            vertical-alignment: center;
+                                            overflow: elide;
+                                        }
+                                    }
+                                    Hairline {}
+                                    HorizontalLayout {
+                                        padding-left: 16px;
+                                        padding-right: 16px;
+                                        padding-top: 12px;
+                                        padding-bottom: 12px;
+                                        spacing: 10px;
+                                        Text {
+                                            text: "代理 TCP";
+                                            color: SrTheme.text-primary;
+                                            font-size: 13px;
+                                            font-weight: 600;
+                                            vertical-alignment: center;
+                                            horizontal-stretch: 1;
+                                        }
+                                        Text {
+                                            text: root.probe-tcp;
+                                            color: root.latency-color(root.probe-tcp-level);
+                                            font-size: 12px;
+                                            font-weight: 700;
+                                            vertical-alignment: center;
+                                            overflow: elide;
+                                        }
+                                    }
+                                    Hairline {}
+                                    HorizontalLayout {
+                                        padding-left: 16px;
+                                        padding-right: 16px;
+                                        padding-top: 12px;
+                                        padding-bottom: 12px;
+                                        spacing: 10px;
+                                        Text {
+                                            text: "代理 UoT";
+                                            color: SrTheme.text-primary;
+                                            font-size: 13px;
+                                            font-weight: 600;
+                                            vertical-alignment: center;
+                                            horizontal-stretch: 1;
+                                        }
+                                        Text {
+                                            text: root.probe-uot;
+                                            color: root.latency-color(root.probe-uot-level);
+                                            font-size: 12px;
+                                            font-weight: 700;
+                                            vertical-alignment: center;
+                                            overflow: elide;
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Logs Section with iOS Segmented Control
+                            HorizontalLayout {
+                                padding-left: 6px;
+                                padding-right: 4px;
+                                spacing: 8px;
+                                Text {
+                                    text: "运行日志";
+                                    color: SrTheme.text-secondary;
+                                    font-size: 12px;
+                                    font-weight: 600;
+                                    vertical-alignment: center;
+                                    horizontal-stretch: 1;
+                                }
+                                SrButton {
+                                    label: "清空日志";
+                                    danger: true;
+                                    small: true;
+                                    clicked => { root.clear-logs(); }
+                                }
+                            }
+
+                            GroupedCard {
+                                VerticalLayout {
+                                    padding: 12px;
+                                    spacing: 10px;
+
+                                    // 5-Segment iOS Control: 全部 | 路由 | DNS | Naive | 系统
+                                    Rectangle {
+                                        height: 34px;
+                                        border-radius: 9px;
+                                        background: SrTheme.card-inset;
+
+                                        HorizontalLayout {
+                                            padding: 3px;
+                                            spacing: 3px;
+                                            SegmentItem {
+                                                label: "全部";
+                                                active: root.log-tab == 0;
+                                                clicked => { root.log-tab = 0; root.switch-log-tab(0); }
+                                            }
+                                            SegmentItem {
+                                                label: "路由";
+                                                active: root.log-tab == 1;
+                                                clicked => { root.log-tab = 1; root.switch-log-tab(1); }
+                                            }
+                                            SegmentItem {
+                                                label: "DNS";
+                                                active: root.log-tab == 2;
+                                                clicked => { root.log-tab = 2; root.switch-log-tab(2); }
+                                            }
+                                            SegmentItem {
+                                                label: "Naive";
+                                                active: root.log-tab == 3;
+                                                clicked => { root.log-tab = 3; root.switch-log-tab(3); }
+                                            }
+                                            SegmentItem {
+                                                label: "系统";
+                                                active: root.log-tab == 4;
+                                                clicked => { root.log-tab = 4; root.switch-log-tab(4); }
+                                            }
+                                        }
+                                    }
+
+                                    TextEdit {
+                                        height: root.compact ? 300px : 360px;
+                                        min-width: 0px;
+                                        read-only: true;
+                                        font-size: 11px;
+                                        text: root.log-text;
+                                    }
+                                }
+                            }
+                        }
+
+                        // ===============================================================
+                        // TAB 3: 设置 (iOS SETTINGS GROUPED LIST STYLE)
+                        // ===============================================================
+                        if root.active-tab == 3: VerticalLayout {
+                            spacing: 14px;
+
+                            // 1. 代理与隧道
+                            SectionHeader { title: "代理与隧道"; }
+                            GroupedCard {
+                                VerticalLayout {
+                                    if !root.is-android: SettingSwitchRow {
+                                        title: "TUN 虚拟网卡模式";
+                                        subtitle: "关闭则使用免提权系统代理模式";
+                                        checked <=> root.opt-tun-mode;
+                                    }
+                                    if !root.is-android: Hairline {}
+
+                                    HorizontalLayout {
+                                        padding-left: 16px;
+                                        padding-right: 16px;
+                                        padding-top: 10px;
+                                        padding-bottom: 10px;
+                                        spacing: 12px;
+                                        VerticalLayout {
+                                            horizontal-stretch: 1;
+                                            min-width: 0px;
+                                            alignment: center;
+                                            Text {
+                                                text: "本地混合代理端口";
+                                                color: SrTheme.text-primary;
+                                                font-size: 13px;
+                                                font-weight: 500;
+                                            }
+                                            Text {
+                                                text: "HTTP + SOCKS5 同端口监听";
+                                                color: SrTheme.text-secondary;
+                                                font-size: 11px;
+                                            }
+                                        }
+                                        LineEdit {
+                                            text <=> root.opt-mixed-port;
+                                            width: 88px;
+                                        }
+                                    }
+                                    Hairline {}
+                                    SettingSwitchRow {
+                                        title: "启用 UDP 代理 (UoT)";
+                                        subtitle: "SagerNet UoT v2/v1 全锥形 UDP 隧道";
+                                        checked <=> root.opt-udp;
+                                    }
+                                    Hairline {}
+                                    SettingSwitchRow {
+                                        title: "拦截外网 UDP 443 (QUIC)";
+                                        subtitle: "降级为 TCP HTTP/2，提升视频与网页稳定性";
+                                        checked <=> root.opt-block-quic;
+                                    }
+                                    Hairline {}
+                                    SettingSwitchRow {
+                                        title: "IPv4 + IPv6 双栈全代理";
+                                        checked <=> root.opt-ipv6;
+                                    }
+                                    Hairline {}
+                                    SettingSwitchRow {
+                                        title: "主备节点自动故障转移";
+                                        subtitle: "单 naive 进程双端口无缝切换";
+                                        checked <=> root.opt-failover;
+                                    }
+                                    Hairline {}
+                                    SettingSwitchRow {
+                                        title: "允许局域网设备连接";
+                                        subtitle: "将混合端口监听在 0.0.0.0";
+                                        checked <=> root.opt-allow-lan;
+                                    }
+                                }
+                            }
+
+                            // 2. DNS 分流
+                            SectionHeader { title: "DNS 分流"; }
+                            GroupedCard {
+                                VerticalLayout {
+                                    SettingSwitchRow {
+                                        title: "FakeIP 模式";
+                                        subtitle: "关闭则默认使用 Real-IP 无污染解析";
+                                        checked <=> root.opt-fakeip;
+                                    }
+                                    Hairline {}
+                                    SettingSwitchRow {
+                                        title: "禁用代理域名 AAAA 解析";
+                                        subtitle: "防止无 IPv6 节点的 VPS 出现连接黑洞";
+                                        checked <=> root.opt-filter-aaaa;
+                                    }
+                                    Hairline {}
+                                    SettingSwitchRow {
+                                        title: "DNS 层广告拦截 (AdBlock)";
+                                        subtitle: "命中广告域名直接返回 NXDOMAIN";
+                                        checked <=> root.opt-adblock-dns;
+                                    }
+                                    Hairline {}
+
+                                    if !root.compact: HorizontalLayout {
+                                        padding-left: 16px;
+                                        padding-right: 16px;
+                                        padding-top: 10px;
+                                        padding-bottom: 10px;
+                                        spacing: 12px;
+                                        Text {
+                                            text: "国内 DNS";
+                                            color: SrTheme.text-primary;
+                                            font-size: 13px;
+                                            font-weight: 500;
+                                            vertical-alignment: center;
+                                            width: 78px;
+                                        }
+                                        LineEdit {
+                                            text <=> root.opt-cn-dns;
+                                            horizontal-stretch: 1;
+                                            min-width: 0px;
+                                        }
+                                    }
+                                    if root.compact: VerticalLayout {
+                                        padding-left: 16px;
+                                        padding-right: 16px;
+                                        padding-top: 10px;
+                                        padding-bottom: 10px;
+                                        spacing: 6px;
+                                        Text {
+                                            text: "国内 DNS";
+                                            color: SrTheme.text-primary;
+                                            font-size: 13px;
+                                            font-weight: 500;
+                                        }
+                                        LineEdit {
+                                            text <=> root.opt-cn-dns;
+                                            min-width: 0px;
+                                        }
+                                    }
+                                    Hairline {}
+                                    if !root.compact: HorizontalLayout {
+                                        padding-left: 16px;
+                                        padding-right: 16px;
+                                        padding-top: 10px;
+                                        padding-bottom: 10px;
+                                        spacing: 12px;
+                                        Text {
+                                            text: "海外 DNS";
+                                            color: SrTheme.text-primary;
+                                            font-size: 13px;
+                                            font-weight: 500;
+                                            vertical-alignment: center;
+                                            width: 78px;
+                                        }
+                                        LineEdit {
+                                            text <=> root.opt-remote-dns;
+                                            horizontal-stretch: 1;
+                                            min-width: 0px;
+                                        }
+                                    }
+                                    if root.compact: VerticalLayout {
+                                        padding-left: 16px;
+                                        padding-right: 16px;
+                                        padding-top: 10px;
+                                        padding-bottom: 10px;
+                                        spacing: 6px;
+                                        Text {
+                                            text: "海外 DNS";
+                                            color: SrTheme.text-primary;
+                                            font-size: 13px;
+                                            font-weight: 500;
+                                        }
+                                        LineEdit {
+                                            text <=> root.opt-remote-dns;
+                                            min-width: 0px;
+                                        }
+                                    }
+                                }
+                            }
+
+                            // 3. 平台设置
+                            SectionHeader { title: "平台设置"; }
+                            GroupedCard {
+                                VerticalLayout {
+                                    if !root.is-android: SettingSwitchRow {
+                                        title: "关闭窗口时最小化到系统托盘";
+                                        subtitle: "后台常驻极低内存，随时从托盘切换模式";
+                                        checked <=> root.opt-close-to-tray;
+                                    }
+
+                                    if root.is-android: VerticalLayout {
+                                        VerticalLayout {
+                                            padding-left: 16px;
+                                            padding-right: 16px;
+                                            padding-top: 12px;
+                                            padding-bottom: 12px;
+                                            spacing: 8px;
+                                            Text {
+                                                text: "Android 分应用代理模式";
+                                                color: SrTheme.text-primary;
+                                                font-size: 13px;
+                                                font-weight: 600;
+                                            }
+                                            HorizontalLayout {
+                                                spacing: 6px;
+                                                ModePill { label: "全部走规则"; compact: true; selected: root.opt-per-app-mode == "all-apps"; clicked => { root.opt-per-app-mode = "all-apps"; } }
+                                                ModePill { label: "绕过已选"; compact: true; selected: root.opt-per-app-mode == "bypass-selected"; clicked => { root.opt-per-app-mode = "bypass-selected"; } }
+                                                ModePill { label: "仅代理已选"; compact: true; selected: root.opt-per-app-mode == "proxy-only-selected"; clicked => { root.opt-per-app-mode = "proxy-only-selected"; } }
+                                            }
+                                        }
+                                        Hairline {}
+                                        Rectangle {
+                                            background: pick-app-ta.has-hover ? SrTheme.card-hover : transparent;
+                                            pick-app-ta := TouchArea {
+                                                clicked => { root.pick-android-apps(); }
+                                            }
+                                            HorizontalLayout {
+                                                padding-left: 16px;
+                                                padding-right: 14px;
+                                                padding-top: 12px;
+                                                padding-bottom: 12px;
+                                                spacing: 10px;
+                                                Text {
+                                                    text: "选择应用";
+                                                    color: SrTheme.text-primary;
+                                                    font-size: 13px;
+                                                    font-weight: 500;
+                                                    vertical-alignment: center;
+                                                    horizontal-stretch: 1;
+                                                }
+                                                Text {
+                                                    text: "选择已安装 App";
+                                                    color: SrTheme.blue;
+                                                    font-size: 12px;
+                                                    font-weight: 600;
+                                                    vertical-alignment: center;
+                                                }
+                                                VerticalLayout {
+                                                    alignment: center;
+                                                    IconChevron { tint: SrTheme.text-muted; }
+                                                }
+                                            }
+                                        }
+                                        Hairline {}
+                                        VerticalLayout {
+                                            padding-left: 16px;
+                                            padding-right: 16px;
+                                            padding-top: 10px;
+                                            padding-bottom: 12px;
+                                            spacing: 6px;
+                                            Text {
+                                                text: "包名列表（逗号分隔）";
+                                                color: SrTheme.text-secondary;
+                                                font-size: 11px;
+                                            }
+                                            LineEdit {
+                                                placeholder-text: "如 com.tencent.mm, com.eg.android.AlipayGphone";
+                                                text <=> root.opt-per-app-packages;
+                                                min-width: 0px;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Primary Save Settings Button
+                            SrButton {
+                                label: "保存代理与 DNS 设置";
+                                primary: true;
+                                clicked => { root.save-settings(); }
+                            }
+
+                            // 4. 更新与内核
+                            SectionHeader { title: "更新与内核"; }
+                            GroupedCard {
+                                VerticalLayout {
+                                    HorizontalLayout {
+                                        padding-left: 16px;
+                                        padding-right: 16px;
+                                        padding-top: 12px;
+                                        padding-bottom: 12px;
+                                        Text {
+                                            text: "客户端版本";
+                                            color: SrTheme.text-primary;
+                                            font-size: 13px;
+                                            font-weight: 500;
+                                            horizontal-stretch: 1;
+                                        }
+                                        Text {
+                                            text: root.app-version;
+                                            color: SrTheme.text-secondary;
+                                            font-size: 13px;
+                                            font-weight: 600;
+                                        }
+                                    }
+                                    Hairline {}
+                                    HorizontalLayout {
+                                        padding-left: 16px;
+                                        padding-right: 16px;
+                                        padding-top: 12px;
+                                        padding-bottom: 12px;
+                                        Text {
+                                            text: "Naive 内核版本";
+                                            color: SrTheme.text-primary;
+                                            font-size: 13px;
+                                            font-weight: 500;
+                                            horizontal-stretch: 1;
+                                        }
+                                        Text {
+                                            text: root.naive-version;
+                                            color: root.naive-running ? SrTheme.green : SrTheme.text-secondary;
+                                            font-size: 13px;
+                                            font-weight: 600;
+                                            overflow: elide;
+                                        }
+                                    }
+                                    Hairline {}
+                                    Rectangle {
+                                        background: SrTheme.card-inset;
+                                        HorizontalLayout {
+                                            padding-left: 16px;
+                                            padding-right: 16px;
+                                            padding-top: 10px;
+                                            padding-bottom: 10px;
+                                            Text {
+                                                text: root.upd-version-info;
+                                                color: SrTheme.blue;
+                                                font-size: 12px;
+                                                wrap: word-wrap;
+                                                horizontal-stretch: 1;
+                                            }
+                                        }
+                                    }
+                                    Hairline {}
+                                    VerticalLayout {
+                                        padding-left: 16px;
+                                        padding-right: 16px;
+                                        padding-top: 10px;
+                                        padding-bottom: 10px;
+                                        spacing: 8px;
+                                        Text { text: "GitHub 仓库与镜像加速"; color: SrTheme.text-secondary; font-size: 11px; }
+                                        LineEdit {
+                                            placeholder-text: "GitHub 仓库 (PixelCatICU/naive-uot-client)";
+                                            text <=> root.upd-github-repo;
+                                            min-width: 0px;
+                                        }
+                                        LineEdit {
+                                            placeholder-text: "GitHub 镜像前缀 (可选，如 https://gh-proxy.com/)";
+                                            text <=> root.upd-github-proxy;
+                                            min-width: 0px;
+                                        }
+                                    }
+                                    Hairline {}
+                                    SettingSwitchRow {
+                                        title: "更新时优先经本地代理下载";
+                                        checked <=> root.upd-use-local-proxy;
+                                    }
+                                    Hairline {}
+
+                                    if !root.compact: HorizontalLayout {
+                                        padding: 12px;
+                                        spacing: 8px;
+                                        SrButton { label: "检查更新"; horizontal-stretch: 1; clicked => { root.check-updates(); } }
+                                        if !root.is-android: SrButton { label: "更新内核"; primary: true; horizontal-stretch: 1; clicked => { root.update-naive-core(); } }
+                                        SrButton { label: root.is-android ? "App OTA" : "获取新版客户端"; horizontal-stretch: 1; clicked => { root.update-app-ota(); } }
+                                        SrButton { label: "保存更新设置"; horizontal-stretch: 1; clicked => { root.save-update-settings(); } }
+                                    }
+                                    if root.compact: VerticalLayout {
+                                        padding: 12px;
+                                        spacing: 8px;
+                                        HorizontalLayout {
+                                            spacing: 8px;
+                                            SrButton { label: "检查更新"; horizontal-stretch: 1; clicked => { root.check-updates(); } }
+                                            if !root.is-android: SrButton { label: "更新内核"; primary: true; horizontal-stretch: 1; clicked => { root.update-naive-core(); } }
+                                            if root.is-android: SrButton { label: "App OTA"; primary: true; horizontal-stretch: 1; clicked => { root.update-app-ota(); } }
+                                        }
+                                        HorizontalLayout {
+                                            spacing: 8px;
+                                            if !root.is-android: SrButton { label: "App OTA"; horizontal-stretch: 1; clicked => { root.update-app-ota(); } }
+                                            SrButton { label: "保存更新设置"; horizontal-stretch: 1; clicked => { root.save-update-settings(); } }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // 5. 配置备份
+                            SectionHeader { title: "配置备份 (Desktop ↔ Android)"; }
+                            GroupedCard {
+                                VerticalLayout {
+                                    padding: 14px;
+                                    spacing: 10px;
+
                                     HorizontalLayout {
                                         spacing: 8px;
-                                        Button { text: "检查最新版本"; horizontal-stretch: 1; clicked => { root.check-updates(); } }
-                                        Button { text: "更新黑白名单"; horizontal-stretch: 1; clicked => { root.update-all-rules(); } }
+                                        SrButton {
+                                            label: "导出 JSON 备份";
+                                            horizontal-stretch: 1;
+                                            clicked => { root.export-backup(); }
+                                        }
+                                        SrButton {
+                                            label: "导入 JSON 备份";
+                                            primary: true;
+                                            horizontal-stretch: 1;
+                                            clicked => { root.import-backup(); }
+                                        }
                                     }
-                                    if !root.is-android: Button { text: "热更新 naive 内核"; primary: true; clicked => { root.update-naive-core(); } }
-                                    Button { text: root.is-android ? "下载并安装新版 APK" : "获取新版客户端"; primary: root.is-android; clicked => { root.update-app-ota(); } }
-                                }
-                                LineEdit { placeholder-text: "GitHub 仓库 (PixelCatICU/naive-uot-client)"; text <=> root.upd-github-repo; }
-                                LineEdit { placeholder-text: "GitHub 镜像加速前缀 (可选，如 https://gh-proxy.com/)"; text <=> root.upd-github-proxy; }
-                                SettingToggle { label: "更新时优先经本地运行中的代理通道下载"; checked <=> root.upd-use-local-proxy; }
-                                Button { text: "保存更新配置"; clicked => { root.save-update-settings(); } }
-                            }
-                        }
-                    }
 
-                    // ================= TAB 5: LOGS =================
-                    if root.active-tab == 5: VerticalLayout {
-                        spacing: 12px;
-                        if !root.compact: HorizontalLayout {
-                            spacing: 8px;
-                            Button { text: "路由引擎日志"; primary: root.log-tab == 0; clicked => { root.log-tab = 0; root.switch-log-tab(0); } }
-                            Button { text: "Naive 内核日志"; primary: root.log-tab == 1; clicked => { root.log-tab = 1; root.switch-log-tab(1); } }
-                            Button { text: "更新日志"; primary: root.log-tab == 2; clicked => { root.log-tab = 2; root.switch-log-tab(2); } }
-                            Button { text: "清空"; clicked => { root.clear-logs(); } }
-                        }
-                        if root.compact: VerticalLayout {
-                            spacing: 8px;
-                            HorizontalLayout {
-                                spacing: 8px;
-                                Button { text: "路由日志"; primary: root.log-tab == 0; horizontal-stretch: 1; clicked => { root.log-tab = 0; root.switch-log-tab(0); } }
-                                Button { text: "内核日志"; primary: root.log-tab == 1; horizontal-stretch: 1; clicked => { root.log-tab = 1; root.switch-log-tab(1); } }
-                            }
-                            HorizontalLayout {
-                                spacing: 8px;
-                                Button { text: "更新日志"; primary: root.log-tab == 2; horizontal-stretch: 1; clicked => { root.log-tab = 2; root.switch-log-tab(2); } }
-                                Button { text: "清空日志"; horizontal-stretch: 1; clicked => { root.clear-logs(); } }
-                            }
-                        }
-                        Card {
-                            VerticalLayout {
-                                padding: 10px;
-                                TextEdit {
-                                    height: 440px;
-                                    read-only: true;
-                                    text: root.log-text;
+                                    TextEdit {
+                                        height: 112px;
+                                        min-width: 0px;
+                                        text <=> root.backup-json-text;
+                                    }
                                 }
                             }
                         }
@@ -911,21 +2883,50 @@ export component MainWindow inherits Window {
             }
         }
 
-        // Compact Mobile Bottom Navigation Bar (Android / narrow windows)
+        // ================= MOBILE BOTTOM 4-TAB BAR =================
         if root.compact: Rectangle {
-            height: 54px;
-            background: #0f172a;
-            border-width: 1px;
-            border-color: #1e293b;
+            height: 58px;
+            background: SrTheme.bar-bg;
+
+            Rectangle {
+                y: 0px;
+                width: parent.width;
+                height: 1px;
+                background: SrTheme.hairline;
+            }
+
             HorizontalLayout {
-                padding: 4px;
-                spacing: 4px;
-                NavBtn { label: "总览"; horizontal-stretch: 1; active: root.active-tab == 0; clicked => { root.active-tab = 0; } }
-                NavBtn { label: "节点"; horizontal-stretch: 1; active: root.active-tab == 1; clicked => { root.active-tab = 1; } }
-                NavBtn { label: "设置"; horizontal-stretch: 1; active: root.active-tab == 2; clicked => { root.active-tab = 2; } }
-                NavBtn { label: "名单"; horizontal-stretch: 1; active: root.active-tab == 3; clicked => { root.active-tab = 3; } }
-                NavBtn { label: "更新"; horizontal-stretch: 1; active: root.active-tab == 4; clicked => { root.active-tab = 4; } }
-                NavBtn { label: "日志"; horizontal-stretch: 1; active: root.active-tab == 5; clicked => { root.active-tab = 5; } }
+                padding-left: 6px;
+                padding-right: 6px;
+                spacing: 2px;
+
+                MobileTabItem {
+                    label: "首页";
+                    icon-kind: 0;
+                    active: root.active-tab == 0;
+                    clicked => { root.active-tab = 0; }
+                }
+                MobileTabItem {
+                    label: "配置";
+                    icon-kind: 1;
+                    active: root.active-tab == 1;
+                    clicked => { root.active-tab = 1; }
+                }
+                MobileTabItem {
+                    label: "数据";
+                    icon-kind: 2;
+                    active: root.active-tab == 2;
+                    clicked => {
+                        root.active-tab = 2;
+                        root.switch-log-tab(root.log-tab);
+                    }
+                }
+                MobileTabItem {
+                    label: "设置";
+                    icon-kind: 3;
+                    active: root.active-tab == 3;
+                    clicked => { root.active-tab = 3; }
+                }
             }
         }
     }

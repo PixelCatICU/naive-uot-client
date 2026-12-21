@@ -2,7 +2,7 @@ slint::include_modules!();
 
 use naive_core::config::{DnsMode, NodeConfig, PerAppMode, ProxyMode, RoutingMode};
 use naive_core::controller::EngineController;
-use naive_core::log_buf::LogCategory;
+use naive_core::log_buf::{LogCategory, LogStore};
 use naive_core::updater::{
     check_versions, list_rule_metas, rollback_single_rule, update_all_enabled_rules,
     update_single_rule,
@@ -14,19 +14,34 @@ use slint::{
 use std::collections::HashMap;
 use std::fs;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
+use tokio::sync::Semaphore;
 
-static NODE_LATENCIES: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
+const MAX_CONCURRENT_NODE_PROBES: usize = 3;
 
-fn latency_cache() -> &'static Mutex<HashMap<String, String>> {
+static NODE_LATENCIES: OnceLock<Mutex<HashMap<String, (String, i32)>>> = OnceLock::new();
+
+fn latency_cache() -> &'static Mutex<HashMap<String, (String, i32)>> {
     NODE_LATENCIES.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn set_node_latency(win: &MainWindow, node_id: &str, value: String) {
+fn latency_level_for(ok: bool, latency_ms: u64) -> i32 {
+    if !ok {
+        4
+    } else if latency_ms < 150 {
+        2
+    } else if latency_ms < 350 {
+        3
+    } else {
+        4
+    }
+}
+
+fn set_node_latency(win: &MainWindow, node_id: &str, value: String, level: i32) {
     if let Ok(mut map) = latency_cache().lock() {
-        map.insert(node_id.to_string(), value.clone());
+        map.insert(node_id.to_string(), (value.clone(), level));
     }
     let model_rc = win.get_nodes();
     if let Some(vec_model) = model_rc.as_any().downcast_ref::<VecModel<NodeRow>>() {
@@ -34,11 +49,31 @@ fn set_node_latency(win: &MainWindow, node_id: &str, value: String) {
             if let Some(mut row) = vec_model.row_data(idx) {
                 if row.id.as_str() == node_id {
                     row.latency = SharedString::from(value);
+                    row.latency_level = level;
                     vec_model.set_row_data(idx, row);
                     break;
                 }
             }
         }
+    }
+}
+
+struct AtomicResetGuard(Arc<AtomicBool>);
+
+impl Drop for AtomicResetGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+fn routing_mode_zh(mode: RoutingMode) -> &'static str {
+    match mode {
+        RoutingMode::BypassCn => "绕过大陆",
+        RoutingMode::Global => "全局上网",
+        RoutingMode::ProxyForeign => "仅代理外网",
+        RoutingMode::BypassCnIp => "仅绕过大陆IP",
+        RoutingMode::Custom => "纯自定义",
+        RoutingMode::Direct => "仅本地端口",
     }
 }
 
@@ -72,8 +107,12 @@ pub fn build_main_window(
 
     sync_static_ui(&win, &ctrl);
     sync_live_ui(&win, &ctrl);
+    if ctrl.config().nodes.is_empty() {
+        win.set_show_add_drawer(true);
+    }
 
     let toggling = Arc::new(AtomicBool::new(false));
+    let testing_all = Arc::new(AtomicBool::new(false));
 
     // 1. Master ON/OFF toggle (run on dedicated OS thread so PlatformBridge::block_on never panics inside Tokio)
     {
@@ -94,6 +133,7 @@ pub fn build_main_window(
             let b2 = b.clone();
             let tg2 = tg.clone();
             std::thread::spawn(move || {
+                let _guard = AtomicResetGuard(tg2);
                 let msg = if running {
                     b2.stop_proxy(c2.clone());
                     "总开关已关闭，系统网络已恢复直连。".to_string()
@@ -104,7 +144,6 @@ pub fn build_main_window(
                         Err(e) => format!("启动失败：{e}"),
                     }
                 };
-                tg2.store(false, Ordering::Release);
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(win) = w2.upgrade() {
                         win.set_toast_message(SharedString::from(msg));
@@ -126,8 +165,8 @@ pub fn build_main_window(
                     Ok(()) => {
                         win.set_routing_mode(SharedString::from(mode.as_str()));
                         win.set_toast_message(SharedString::from(format!(
-                            "已实时切换分流模式：{}",
-                            mode.as_str()
+                            "已实时切换全局路由：{}",
+                            routing_mode_zh(mode)
                         )));
                     }
                     Err(e) => win.set_toast_message(SharedString::from(format!("切换失败：{e}"))),
@@ -146,6 +185,9 @@ pub fn build_main_window(
                 win.set_probe_cn("测速中...".into());
                 win.set_probe_tcp("测速中...".into());
                 win.set_probe_uot("测速中...".into());
+                win.set_probe_cn_level(1);
+                win.set_probe_tcp_level(1);
+                win.set_probe_uot_level(1);
             }
             let w2 = w.clone();
             let c2 = c.clone();
@@ -155,19 +197,120 @@ pub fn build_main_window(
                     if let Some(win) = w2.upgrade() {
                         let fmt = |ok: bool, ms: u64, d: String| {
                             if ok {
-                                format!("正常 {ms}ms")
+                                format!("正常 {ms} ms")
                             } else {
                                 format!("失败 ({d})")
                             }
                         };
+                        win.set_probe_cn_level(latency_level_for(
+                            rep.direct_cn.ok,
+                            rep.direct_cn.latency_ms,
+                        ));
+                        win.set_probe_tcp_level(latency_level_for(
+                            rep.proxy_tcp.ok,
+                            rep.proxy_tcp.latency_ms,
+                        ));
+                        win.set_probe_uot_level(latency_level_for(
+                            rep.proxy_uot.ok,
+                            rep.proxy_uot.latency_ms,
+                        ));
                         win.set_probe_cn(
-                            fmt(rep.direct_cn.ok, rep.direct_cn.latency_ms, rep.direct_cn.detail).into(),
+                            fmt(rep.direct_cn.ok, rep.direct_cn.latency_ms, rep.direct_cn.detail)
+                                .into(),
                         );
                         win.set_probe_tcp(
-                            fmt(rep.proxy_tcp.ok, rep.proxy_tcp.latency_ms, rep.proxy_tcp.detail).into(),
+                            fmt(rep.proxy_tcp.ok, rep.proxy_tcp.latency_ms, rep.proxy_tcp.detail)
+                                .into(),
                         );
                         win.set_probe_uot(
-                            fmt(rep.proxy_uot.ok, rep.proxy_uot.latency_ms, rep.proxy_uot.detail).into(),
+                            fmt(rep.proxy_uot.ok, rep.proxy_uot.latency_ms, rep.proxy_uot.detail)
+                                .into(),
+                        );
+                    }
+                });
+            });
+        });
+    }
+
+    // 3b. Batch test all nodes with bounded concurrency (max 3) and re-entrancy guard
+    {
+        let w = win.as_weak();
+        let c = ctrl.clone();
+        let r = rt.clone();
+        let guard_flag = testing_all.clone();
+        win.on_test_all_nodes(move || {
+            let node_ids: Vec<String> = c.config().nodes.into_iter().map(|n| n.id).collect();
+            if node_ids.is_empty() {
+                if let Some(win) = w.upgrade() {
+                    win.set_toast_message("暂无节点可测速，请先添加或导入节点".into());
+                }
+                return;
+            }
+            if guard_flag.swap(true, Ordering::AcqRel) {
+                if let Some(win) = w.upgrade() {
+                    win.set_toast_message("正在进行批量连通性测试，请稍候...".into());
+                }
+                return;
+            }
+
+            let total = node_ids.len();
+            if let Some(win) = w.upgrade() {
+                win.set_testing_all_nodes(true);
+                win.set_batch_test_status(format!("测速中 0/{total}").into());
+                for id in &node_ids {
+                    set_node_latency(&win, id, "测速中".to_string(), 1);
+                }
+            }
+
+            let w2 = w.clone();
+            let c2 = c.clone();
+            let g2 = guard_flag.clone();
+            r.spawn(async move {
+                let _reset = AtomicResetGuard(g2);
+                let sem = Arc::new(Semaphore::new(MAX_CONCURRENT_NODE_PROBES));
+                let completed = Arc::new(AtomicUsize::new(0));
+                let ok_count = Arc::new(AtomicUsize::new(0));
+                let mut handles = Vec::with_capacity(total);
+
+                for id_s in node_ids {
+                    let Ok(permit) = sem.clone().acquire_owned().await else {
+                        break;
+                    };
+                    let c_task = c2.clone();
+                    let w_task = w2.clone();
+                    let done_cnt = completed.clone();
+                    let ok_cnt = ok_count.clone();
+                    handles.push(tokio::spawn(async move {
+                        let _permit = permit;
+                        let res = c_task.test_node_latency(&id_s).await;
+                        let level = latency_level_for(res.ok, res.latency_ms);
+                        let badge = if res.ok {
+                            ok_cnt.fetch_add(1, Ordering::AcqRel);
+                            format!("{} ms", res.latency_ms)
+                        } else {
+                            "超时".to_string()
+                        };
+                        let finished = done_cnt.fetch_add(1, Ordering::AcqRel) + 1;
+                        let _ = slint::invoke_from_event_loop(move || {
+                            if let Some(win) = w_task.upgrade() {
+                                set_node_latency(&win, &id_s, badge, level);
+                                win.set_batch_test_status(format!("测速中 {finished}/{total}").into());
+                            }
+                        });
+                    }));
+                }
+
+                for h in handles {
+                    let _ = h.await;
+                }
+
+                let ok = ok_count.load(Ordering::Acquire);
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(win) = w2.upgrade() {
+                        win.set_testing_all_nodes(false);
+                        win.set_batch_test_status(format!("{ok}/{total} 可用").into());
+                        win.set_toast_message(
+                            format!("节点连通性测试完成：{ok}/{total} 个节点可用").into(),
                         );
                     }
                 });
@@ -200,7 +343,7 @@ pub fn build_main_window(
                 return;
             }
             if server.contains("://") {
-                win.set_toast_message("检测到完整链接，请直接粘贴至下方「批量导入」框中导入".into());
+                win.set_toast_message("检测到完整链接，请切换至「链接 / JSON 批量导入」中导入".into());
                 return;
             }
             if server.chars().any(char::is_whitespace) {
@@ -282,6 +425,7 @@ pub fn build_main_window(
             win.set_form_port("443".into());
             win.set_form_username("".into());
             win.set_form_password("".into());
+            win.set_show_add_drawer(false);
             sync_static_ui(&win, &c);
             sync_live_ui(&win, &c);
             win.set_toast_message("节点已保存！".into());
@@ -312,6 +456,7 @@ pub fn build_main_window(
                 return;
             }
             win.set_import_text("".into());
+            win.set_show_add_drawer(false);
             sync_static_ui(&win, &c);
             sync_live_ui(&win, &c);
             win.set_toast_message(format!("成功导入 {count} 个节点！").into());
@@ -353,12 +498,12 @@ pub fn build_main_window(
                         let b2 = b.clone();
                         let tg2 = tg.clone();
                         std::thread::spawn(move || {
+                            let _guard = AtomicResetGuard(tg2);
                             b2.stop_proxy(c2.clone());
                             let msg = match b2.start_proxy(c2.clone()) {
                                 Ok(()) => "主节点已切换并自动重启代理生效！".to_string(),
                                 Err(e) => format!("主节点已保存，但自动重启失败：{e}"),
                             };
-                            tg2.store(false, Ordering::Release);
                             let _ = slint::invoke_from_event_loop(move || {
                                 if let Some(win) = w2.upgrade() {
                                     sync_live_ui(&win, &c2);
@@ -415,12 +560,13 @@ pub fn build_main_window(
         win.on_test_node(move |id| {
             let id_s = id.to_string();
             if let Some(win) = w.upgrade() {
-                set_node_latency(&win, &id_s, "测速中...".to_string());
+                set_node_latency(&win, &id_s, "测速中".to_string(), 1);
             }
             let w2 = w.clone();
             let c2 = c.clone();
             r.spawn(async move {
                 let res = c2.test_node_latency(&id_s).await;
+                let level = latency_level_for(res.ok, res.latency_ms);
                 let (badge, msg) = if res.ok {
                     (
                         format!("{} ms", res.latency_ms),
@@ -428,13 +574,13 @@ pub fn build_main_window(
                     )
                 } else {
                     (
-                        "超时/失败".to_string(),
+                        "超时".to_string(),
                         format!("节点测速失败：{}", res.detail),
                     )
                 };
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(win) = w2.upgrade() {
-                        set_node_latency(&win, &id_s, badge);
+                        set_node_latency(&win, &id_s, badge, level);
                         win.set_toast_message(msg.into());
                     }
                 });
@@ -491,11 +637,16 @@ pub fn build_main_window(
                 map.remove(&id_s);
             }
             if let Some(win) = w.upgrade() {
+                if win.get_selected_detail_id().as_str() == id_s {
+                    win.set_selected_detail_id("".into());
+                }
                 win.set_qr_visible(false);
                 sync_static_ui(&win, &c);
                 sync_live_ui(&win, &c);
                 if was_active && c.is_running_sync() {
-                    win.set_toast_message("已删除原主节点；当前隧道仍在运行，请重启总开关应用新配置。".into());
+                    win.set_toast_message(
+                        "已删除原主节点；当前隧道仍在运行，请重启总开关应用新配置。".into(),
+                    );
                 } else {
                     win.set_toast_message("节点已删除。".into());
                 }
@@ -612,7 +763,9 @@ pub fn build_main_window(
             match c.config().export_backup_json(c.rules_dir()) {
                 Ok(json) => {
                     win.set_backup_json_text(json.into());
-                    win.set_toast_message("已导出跨端统一 JSON 备份，可复制到其他设备导入。".into());
+                    win.set_toast_message(
+                        "已导出跨端统一 JSON 备份，可复制到其他设备导入。".into(),
+                    );
                 }
                 Err(e) => win.set_toast_message(format!("导出失败：{e}").into()),
             }
@@ -624,7 +777,11 @@ pub fn build_main_window(
         win.on_import_backup(move || {
             let Some(win) = w.upgrade() else { return };
             let txt = win.get_backup_json_text().to_string();
-            match naive_core::config::AppConfig::import_backup_json(&txt, c.data_dir(), c.rules_dir()) {
+            match naive_core::config::AppConfig::import_backup_json(
+                &txt,
+                c.data_dir(),
+                c.rules_dir(),
+            ) {
                 Ok(new_cfg) => {
                     if let Err(e) = c.update_config(|cfg| *cfg = new_cfg) {
                         win.set_toast_message(format!("恢复配置保存失败：{e}").into());
@@ -633,6 +790,7 @@ pub fn build_main_window(
                     if let Ok(mut map) = latency_cache().lock() {
                         map.clear();
                     }
+                    win.set_selected_detail_id("".into());
                     c.reload_rules_live();
                     sync_static_ui(&win, &c);
                     sync_live_ui(&win, &c);
@@ -657,7 +815,9 @@ pub fn build_main_window(
             let c2 = c.clone();
             r.spawn(async move {
                 let cfg = c2.config();
-                let res = update_single_rule(&k, &cfg, c2.rules_dir(), c2.is_running_sync(), c2.logs()).await;
+                let res =
+                    update_single_rule(&k, &cfg, c2.rules_dir(), c2.is_running_sync(), c2.logs())
+                        .await;
                 c2.reload_rules_live();
                 let msg = match res {
                     Ok(n) => format!("规则 [{k}] 更新完成：{n} 条并已热重载"),
@@ -702,13 +862,17 @@ pub fn build_main_window(
             let c2 = c.clone();
             r.spawn(async move {
                 let cfg = c2.config();
-                let (ok, fail) = update_all_enabled_rules(&cfg, c2.rules_dir(), c2.is_running_sync(), c2.logs()).await;
+                let (ok, fail) =
+                    update_all_enabled_rules(&cfg, c2.rules_dir(), c2.is_running_sync(), c2.logs())
+                        .await;
                 c2.reload_rules_live();
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(win) = w2.upgrade() {
                         sync_static_ui(&win, &c2);
                         sync_live_ui(&win, &c2);
-                        win.set_toast_message(format!("黑白名单更新完成：成功 {ok}，失败 {fail}").into());
+                        win.set_toast_message(
+                            format!("黑白名单更新完成：成功 {ok}，失败 {fail}").into(),
+                        );
                     }
                 });
             });
@@ -721,9 +885,24 @@ pub fn build_main_window(
             let Some(win) = w.upgrade() else { return };
             let rdir = c.rules_dir();
             if let Err(e) = fs::create_dir_all(rdir)
-                .and_then(|_| fs::write(rdir.join("custom_direct.txt"), win.get_custom_direct().as_str()))
-                .and_then(|_| fs::write(rdir.join("custom_proxy.txt"), win.get_custom_proxy().as_str()))
-                .and_then(|_| fs::write(rdir.join("custom_block.txt"), win.get_custom_block().as_str()))
+                .and_then(|_| {
+                    fs::write(
+                        rdir.join("custom_direct.txt"),
+                        win.get_custom_direct().as_str(),
+                    )
+                })
+                .and_then(|_| {
+                    fs::write(
+                        rdir.join("custom_proxy.txt"),
+                        win.get_custom_proxy().as_str(),
+                    )
+                })
+                .and_then(|_| {
+                    fs::write(
+                        rdir.join("custom_block.txt"),
+                        win.get_custom_block().as_str(),
+                    )
+                })
             {
                 win.set_toast_message(format!("写入本地规则文件失败：{e}").into());
                 return;
@@ -764,7 +943,11 @@ pub fn build_main_window(
                 let res = check_versions(&cfg, c2.naive_version(), c2.is_running_sync()).await;
                 let info = format!(
                     "平台: {} | 客户端: {} → 最新 {} | Naive 内核: {} → 最新 {}",
-                    res.platform_tag, res.app_local, res.app_latest, res.naive_local, res.naive_latest
+                    res.platform_tag,
+                    res.app_local,
+                    res.app_latest,
+                    res.naive_local,
+                    res.naive_latest
                 );
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(win) = w2.upgrade() {
@@ -808,7 +991,9 @@ pub fn build_main_window(
                     }
                 };
                 #[cfg(target_os = "android")]
-                let msg = "Android 遵循 W^X 安全规范，请点击「下载并安装新版 APK」同步最新 naive 内核。".to_string();
+                let msg =
+                    "Android 遵循 W^X 安全规范，请点击「App OTA」下载并安装新版 APK 同步最新 naive 内核。"
+                        .to_string();
 
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(win) = w2.upgrade() {
@@ -835,7 +1020,10 @@ pub fn build_main_window(
                 let cfg = c2.config();
                 let res = check_versions(&cfg, c2.naive_version(), c2.is_running_sync()).await;
                 let url = if res.app_download_url.is_empty() {
-                    format!("https://github.com/{}/releases/latest", cfg.update.github_repo)
+                    format!(
+                        "https://github.com/{}/releases/latest",
+                        cfg.update.github_repo
+                    )
                 } else {
                     res.app_download_url
                 };
@@ -885,8 +1073,7 @@ pub fn build_main_window(
         let c = ctrl.clone();
         win.on_switch_log_tab(move |tab| {
             if let Some(win) = w.upgrade() {
-                let cat = tab_to_log_cat(tab);
-                win.set_log_text(c.logs().get_text(cat).into());
+                win.set_log_text(format_logs_for_tab(c.logs(), tab).into());
             }
         });
     }
@@ -906,21 +1093,99 @@ pub fn build_main_window(
     {
         let w = win.as_weak();
         let c = ctrl.clone();
-        timer.start(slint::TimerMode::Repeated, Duration::from_millis(1500), move || {
-            if let Some(win) = w.upgrade() {
-                sync_live_ui(&win, &c);
-            }
-        });
+        timer.start(
+            slint::TimerMode::Repeated,
+            Duration::from_millis(1500),
+            move || {
+                if let Some(win) = w.upgrade() {
+                    sync_live_ui(&win, &c);
+                }
+            },
+        );
     }
 
     Ok((win, timer))
 }
 
-fn tab_to_log_cat(tab: i32) -> LogCategory {
+fn extract_ts_prefix(line: &str) -> Option<&str> {
+    let prefix = line.get(..10)?;
+    let b = prefix.as_bytes();
+    if b[0] == b'['
+        && b[1].is_ascii_digit()
+        && b[2].is_ascii_digit()
+        && b[3] == b':'
+        && b[4].is_ascii_digit()
+        && b[5].is_ascii_digit()
+        && b[6] == b':'
+        && b[7].is_ascii_digit()
+        && b[8].is_ascii_digit()
+        && b[9] == b']'
+    {
+        Some(prefix)
+    } else {
+        None
+    }
+}
+
+fn tag_log_line(tag: &str, line: &str) -> String {
+    if let Some(ts) = extract_ts_prefix(line) {
+        if let Some(rest) = line.get(10..) {
+            let rest = rest.strip_prefix(' ').unwrap_or(rest);
+            return format!("{ts} [{tag}] {rest}");
+        }
+    }
+    format!("[{tag}] {line}")
+}
+
+fn format_logs_for_tab(logs: &LogStore, tab: i32) -> String {
     match tab {
-        1 => LogCategory::Naive,
-        2 => LogCategory::Updater,
-        _ => LogCategory::Router,
+        1 => logs.get_text(LogCategory::Router),
+        2 => {
+            let raw = logs.get_text(LogCategory::Router);
+            raw.lines()
+                .filter(|line| {
+                    let lower = line.to_ascii_lowercase();
+                    lower.contains("dns")
+                        || lower.contains("fakeip")
+                        || lower.contains("aaaa")
+                        || lower.contains("adblock")
+                        || line.contains("解析")
+                        || line.contains("域名")
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        }
+        3 => logs.get_text(LogCategory::Naive),
+        4 => logs.get_text(LogCategory::Updater),
+        _ => {
+            // 0 = 全部 (merge Router, Naive, Updater chronologically by [HH:MM:SS] prefix)
+            let mut entries: Vec<(String, usize, String)> = Vec::new();
+            let mut seq = 0usize;
+            for (cat, tag) in [
+                (LogCategory::Router, "路由"),
+                (LogCategory::Naive, "Naive"),
+                (LogCategory::Updater, "系统"),
+            ] {
+                let text = logs.get_text(cat);
+                let mut last_ts = String::new();
+                for line in text.lines() {
+                    if line.is_empty() {
+                        continue;
+                    }
+                    if let Some(ts) = extract_ts_prefix(line) {
+                        last_ts = ts.to_string();
+                    }
+                    entries.push((last_ts.clone(), seq, tag_log_line(tag, line)));
+                    seq += 1;
+                }
+            }
+            entries.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+            entries
+                .into_iter()
+                .map(|(_, _, line)| line)
+                .collect::<Vec<_>>()
+                .join("\n")
+        }
     }
 }
 
@@ -944,26 +1209,29 @@ pub fn sync_static_ui(win: &MainWindow, ctrl: &EngineController) {
     let rows: Vec<NodeRow> = cfg
         .nodes
         .iter()
-        .map(|n| NodeRow {
-            id: n.id.clone().into(),
-            remark: n.display_label().into(),
-            endpoint: format!("{}:{}", n.server, n.port).into(),
-            protocol: n.protocol.to_ascii_uppercase().into(),
-            uot: if n.uot_version == 0 {
-                "UDP关闭".into()
-            } else {
-                format!("UoT v{}", n.uot_version).into()
-            },
-            is_active: n.id == cfg.active_node_id,
-            is_backup: cfg.failover_enabled
-                && !cfg.backup_node_id.is_empty()
-                && n.id == cfg.backup_node_id
-                && n.id != cfg.active_node_id,
-            latency: cached_latencies
+        .map(|n| {
+            let (lat_text, lat_level) = cached_latencies
                 .get(&n.id)
                 .cloned()
-                .unwrap_or_default()
-                .into(),
+                .unwrap_or_else(|| (String::new(), 0));
+            NodeRow {
+                id: n.id.clone().into(),
+                remark: n.display_label().into(),
+                endpoint: format!("{}:{}", n.server, n.port).into(),
+                protocol: n.protocol.to_ascii_uppercase().into(),
+                uot: if n.uot_version == 0 {
+                    "UDP关".into()
+                } else {
+                    format!("UoT v{}", n.uot_version).into()
+                },
+                is_active: n.id == cfg.active_node_id,
+                is_backup: cfg.failover_enabled
+                    && !cfg.backup_node_id.is_empty()
+                    && n.id == cfg.backup_node_id
+                    && n.id != cfg.active_node_id,
+                latency: lat_text.into(),
+                latency_level: lat_level,
+            }
         })
         .collect();
     win.set_nodes(ModelRc::from(Rc::new(VecModel::from(rows))));
@@ -1004,9 +1272,21 @@ pub fn sync_static_ui(win: &MainWindow, ctrl: &EngineController) {
     win.set_opt_per_app_packages(cfg.android_per_app.packages.join(",").into());
 
     let rdir = ctrl.rules_dir();
-    win.set_custom_direct(fs::read_to_string(rdir.join("custom_direct.txt")).unwrap_or_default().into());
-    win.set_custom_proxy(fs::read_to_string(rdir.join("custom_proxy.txt")).unwrap_or_default().into());
-    win.set_custom_block(fs::read_to_string(rdir.join("custom_block.txt")).unwrap_or_default().into());
+    win.set_custom_direct(
+        fs::read_to_string(rdir.join("custom_direct.txt"))
+            .unwrap_or_default()
+            .into(),
+    );
+    win.set_custom_proxy(
+        fs::read_to_string(rdir.join("custom_proxy.txt"))
+            .unwrap_or_default()
+            .into(),
+    );
+    win.set_custom_block(
+        fs::read_to_string(rdir.join("custom_block.txt"))
+            .unwrap_or_default()
+            .into(),
+    );
     win.set_remote_whitelist_url(cfg.rules.url_remote_whitelist.into());
     win.set_remote_blacklist_url(cfg.rules.url_remote_blacklist.into());
     win.set_remote_blocklist_url(cfg.rules.url_remote_blocklist.into());
@@ -1021,15 +1301,29 @@ pub fn sync_live_ui(win: &MainWindow, ctrl: &EngineController) {
     win.set_proxy_running(snap.running);
     win.set_naive_running(snap.naive_running);
     win.set_active_node_label(snap.active_node_label.into());
-    win.set_failover_label(if snap.using_backup { "备用节点接管" } else { "主节点在线" }.into());
-    win.set_naive_version(snap.naive_version.into());
-    win.set_traffic_summary(
-        format!("↑ {}   ↓ {}", fmt_bytes(snap.tx_bytes), fmt_bytes(snap.rx_bytes)).into(),
+    win.set_failover_label(
+        if snap.using_backup {
+            "备用节点接管"
+        } else {
+            "主节点在线"
+        }
+        .into(),
     );
+    win.set_naive_version(snap.naive_version.into());
+
+    let up = fmt_bytes(snap.tx_bytes);
+    let down = fmt_bytes(snap.rx_bytes);
+    let uptime = fmt_uptime(snap.uptime_secs);
+
+    win.set_stat_upload(up.clone().into());
+    win.set_stat_download(down.clone().into());
+    win.set_stat_conns(format!("TCP {} · UDP {}", snap.active_tcp, snap.active_udp).into());
+    win.set_stat_uptime(uptime.clone().into());
+    win.set_traffic_summary(format!("↑ {up}   ↓ {down}").into());
     win.set_conn_summary(
         format!(
-            "TCP: {}  |  UDP: {}  |  运行时长: {}s",
-            snap.active_tcp, snap.active_udp, snap.uptime_secs
+            "TCP: {}  |  UDP: {}  |  运行时长: {}",
+            snap.active_tcp, snap.active_udp, uptime
         )
         .into(),
     );
@@ -1044,9 +1338,8 @@ pub fn sync_live_ui(win: &MainWindow, ctrl: &EngineController) {
         )
         .into(),
     );
-    if win.get_active_tab() == 5 {
-        let cat = tab_to_log_cat(win.get_log_tab());
-        win.set_log_text(ctrl.logs().get_text(cat).into());
+    if win.get_active_tab() == 2 {
+        win.set_log_text(format_logs_for_tab(ctrl.logs(), win.get_log_tab()).into());
     }
 }
 
@@ -1062,5 +1355,242 @@ fn fmt_bytes(n: u64) -> String {
         format!("{n} B")
     } else {
         format!("{v:.2} {}", units[i])
+    }
+}
+
+fn fmt_uptime(secs: u64) -> String {
+    if secs < 60 {
+        format!("{secs}s")
+    } else if secs < 3600 {
+        format!("{}m {}s", secs / 60, secs % 60)
+    } else {
+        format!("{}h {}m", secs / 3600, (secs % 3600) / 60)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_latency_level_thresholds() {
+        assert_eq!(latency_level_for(false, 20), 4);
+        assert_eq!(latency_level_for(true, 42), 2);
+        assert_eq!(latency_level_for(true, 149), 2);
+        assert_eq!(latency_level_for(true, 150), 3);
+        assert_eq!(latency_level_for(true, 349), 3);
+        assert_eq!(latency_level_for(true, 350), 4);
+    }
+
+    #[test]
+    fn test_fmt_uptime_and_bytes() {
+        assert_eq!(fmt_uptime(0), "0s");
+        assert_eq!(fmt_uptime(59), "59s");
+        assert_eq!(fmt_uptime(125), "2m 5s");
+        assert_eq!(fmt_uptime(3665), "1h 1m");
+        assert_eq!(fmt_bytes(512), "512 B");
+        assert_eq!(fmt_bytes(2048), "2.00 KiB");
+    }
+
+    #[test]
+    fn test_format_logs_five_segments() {
+        let store = LogStore::new(64);
+        store.push(LogCategory::Router, "分流模式已热切换为: bypass-cn");
+        store.push(LogCategory::Router, "DNS FakeIP 查询 google.com -> 198.18.0.1");
+        store.push(LogCategory::Naive, "Listening on socks://127.0.0.1:10808");
+        store.push(LogCategory::Naive, "第一行\n[a中文日志] 续行");
+        store.push(LogCategory::Updater, "更新成功 [chinalist]：1234 条有效规则");
+
+        let all = format_logs_for_tab(&store, 0);
+        assert!(all.contains("[路由]"));
+        assert!(all.contains("[Naive]"));
+        assert!(all.contains("[Naive] [a中文日志] 续行"));
+        assert!(all.contains("[系统]"));
+
+        let router = format_logs_for_tab(&store, 1);
+        assert!(router.contains("bypass-cn"));
+        assert!(router.contains("DNS FakeIP"));
+
+        let dns = format_logs_for_tab(&store, 2);
+        assert!(dns.contains("DNS FakeIP"));
+        assert!(!dns.contains("bypass-cn"));
+
+        let naive = format_logs_for_tab(&store, 3);
+        assert!(naive.contains("10808"));
+        assert!(naive.contains("[a中文日志] 续行"));
+
+        let sys = format_logs_for_tab(&store, 4);
+        assert!(sys.contains("chinalist"));
+    }
+
+    #[test]
+    fn test_layout_renders_cleanly_at_360px_and_980px() {
+        use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+        use slint::platform::{Platform, WindowAdapter};
+        use slint::{PhysicalSize, Rgb8Pixel};
+
+        struct TestPlatform {
+            window: Rc<MinimalSoftwareWindow>,
+        }
+        impl Platform for TestPlatform {
+            fn create_window_adapter(
+                &self,
+            ) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
+                Ok(self.window.clone())
+            }
+        }
+
+        let sw_window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        let _ = slint::platform::set_platform(Box::new(TestPlatform {
+            window: sw_window.clone(),
+        }));
+
+        let win = MainWindow::new().expect("create MainWindow on software renderer");
+        win.set_proxy_running(true);
+        win.set_naive_running(true);
+        win.set_active_node_label("HK-Premium-UoT".into());
+        win.set_traffic_summary("↑ 12.40 MiB   ↓ 184.62 MiB".into());
+        win.set_stat_upload("12.40 MiB".into());
+        win.set_stat_download("184.62 MiB".into());
+        win.set_stat_conns("TCP 14 · UDP 3".into());
+        win.set_stat_uptime("1h 24m".into());
+        win.set_naive_version("v134.0.6998.35".into());
+        win.set_probe_cn("正常 18 ms".into());
+        win.set_probe_cn_level(2);
+        win.set_probe_tcp("正常 168 ms".into());
+        win.set_probe_tcp_level(3);
+        win.set_probe_uot("正常 142 ms".into());
+        win.set_probe_uot_level(2);
+        win.set_log_text(
+            "[12:01:02] [路由] 分流模式已热切换为: bypass-cn\n[12:01:04] [Naive] Listening on socks://127.0.0.1:10808\n[12:01:09] [系统] 更新成功 [chinalist]：64210 条有效规则".into(),
+        );
+        win.set_nodes(ModelRc::from(Rc::new(VecModel::from(vec![
+            NodeRow {
+                id: "n1".into(),
+                remark: "HK-Premium-UoT".into(),
+                endpoint: "hk01.example.com:443".into(),
+                protocol: "HTTPS".into(),
+                uot: "UoT v2".into(),
+                is_active: true,
+                is_backup: false,
+                latency: "42 ms".into(),
+                latency_level: 2,
+            },
+            NodeRow {
+                id: "n2".into(),
+                remark: "JP-Tokyo-QUIC".into(),
+                endpoint: "jp02.example.com:8443".into(),
+                protocol: "QUIC".into(),
+                uot: "UoT v2".into(),
+                is_active: false,
+                is_backup: true,
+                latency: "210 ms".into(),
+                latency_level: 3,
+            },
+            NodeRow {
+                id: "n3".into(),
+                remark: "US-LosAngeles-Node-With-Long-Remark".into(),
+                endpoint: "us-west-long-domain.example.com:443".into(),
+                protocol: "HTTPS".into(),
+                uot: "UoT v1".into(),
+                is_active: false,
+                is_backup: false,
+                latency: "超时".into(),
+                latency_level: 4,
+            },
+        ]))));
+        win.set_rule_rows(ModelRc::from(Rc::new(VecModel::from(vec![
+            RuleRow {
+                key: "chinalist".into(),
+                label: "大陆域名白名单 (dnsmasq-china-list)".into(),
+                entries: "64210".into(),
+                updated_at: "2026-12-21 12:00".into(),
+                has_backup: true,
+            },
+            RuleRow {
+                key: "gfwlist".into(),
+                label: "海外代理名单 (GFWList)".into(),
+                entries: "5842".into(),
+                updated_at: "2026-12-21 12:00".into(),
+                has_backup: false,
+            },
+        ]))));
+        win.show().expect("show software window");
+
+        let dump_dir = std::env::var("SLINT_DUMP_DIR").ok();
+        if let Some(ref dir) = dump_dir {
+            let _ = std::fs::create_dir_all(dir);
+        }
+
+        let render_shot = |name: &str, w: u32, h: u32| {
+            sw_window.set_size(PhysicalSize::new(w, h));
+            slint::platform::update_timers_and_animations();
+            let mut buf = vec![Rgb8Pixel::new(0, 0, 0); (w * h) as usize];
+            sw_window.draw_if_needed(|renderer| {
+                renderer.render(&mut buf, w as usize);
+            });
+            // Ensure we rendered non-blank pixels
+            assert!(
+                buf.iter().any(|p| p.r > 15 || p.g > 15 || p.b > 15),
+                "rendered frame {name} should not be blank"
+            );
+            if let Some(ref dir) = dump_dir {
+                let mut ppm = format!("P6\n{w} {h}\n255\n").into_bytes();
+                ppm.reserve((w * h * 3) as usize);
+                for p in &buf {
+                    ppm.push(p.r);
+                    ppm.push(p.g);
+                    ppm.push(p.b);
+                }
+                let _ = std::fs::write(format!("{dir}/{name}.ppm"), ppm);
+            }
+        };
+
+        // Desktop 980x700 across all 4 tabs + expanded states
+        win.set_is_android(false);
+        win.set_active_tab(0);
+        win.set_routing_picker_open(true);
+        win.set_selected_detail_id("n1".into());
+        win.set_show_add_drawer(false);
+        render_shot("desktop_tab0_home", 980, 700);
+
+        win.set_routing_picker_open(false);
+        win.set_show_add_drawer(true);
+        win.set_add_drawer_mode(1);
+        render_shot("desktop_tab0_drawer", 980, 700);
+
+        win.set_show_add_drawer(false);
+        win.set_active_tab(1);
+        render_shot("desktop_tab1_config", 980, 700);
+
+        win.set_active_tab(2);
+        render_shot("desktop_tab2_data", 980, 700);
+
+        win.set_active_tab(3);
+        render_shot("desktop_tab3_settings", 980, 700);
+
+        // Mobile 360x720 (Android compact mode) across all 4 tabs + expanded states
+        win.set_is_android(true);
+        win.set_active_tab(0);
+        win.set_routing_picker_open(true);
+        win.set_selected_detail_id("n2".into());
+        win.set_show_add_drawer(false);
+        render_shot("mobile_360_tab0_home", 360, 720);
+
+        win.set_routing_picker_open(false);
+        win.set_selected_detail_id("".into());
+        win.set_show_add_drawer(true);
+        win.set_add_drawer_mode(1);
+        render_shot("mobile_360_tab0_drawer", 360, 720);
+
+        win.set_show_add_drawer(false);
+        win.set_active_tab(1);
+        render_shot("mobile_360_tab1_config", 360, 720);
+
+        win.set_active_tab(2);
+        render_shot("mobile_360_tab2_data", 360, 720);
+
+        win.set_active_tab(3);
+        render_shot("mobile_360_tab3_settings", 360, 720);
     }
 }
