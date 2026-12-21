@@ -166,11 +166,14 @@ jobs:
           yes | "$SDKM" --licenses >/dev/null 2>&1 || true
           "$SDKM" "ndk;27.2.12479018" "platforms;android-35" "build-tools;35.0.0"
           echo "ANDROID_NDK_HOME=${ANDROID_HOME}/ndk/27.2.12479018" >> "$GITHUB_ENV"
+          echo "ANDROID_PLATFORM=android-35" >> "$GITHUB_ENV"
+          echo "ANDROID_JAR=${ANDROID_HOME}/platforms/android-35/android.jar" >> "$GITHUB_ENV"
+          ls -la "${ANDROID_HOME}/platforms/android-35/android.jar"
           cargo install cargo-ndk --locked
       - name: Build Rust libnaive_android.so for all ABIs
         working-directory: apps/android/rust
         run: |
-          cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -o ../app/src/main/jniLibs build --release
+          cargo ndk --platform 26 -t arm64-v8a -t armeabi-v7a -t x86_64 -o ../app/src/main/jniLibs build --release
       - name: Bundle official klzgrad/naiveproxy libnaive.so per ABI
         run: |
           set -euo pipefail
