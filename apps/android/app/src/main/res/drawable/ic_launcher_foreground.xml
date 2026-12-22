@@ -6,96 +6,44 @@
     android:viewportWidth="108"
     android:viewportHeight="108">
 
-    <!-- Geometric Security Shield (centered within 66dp adaptive safe zone) -->
+    <!-- Soft Elevation Shadow Beneath Paper-Plane (centered inside 72dp adaptive safe zone) -->
     <path
-        android:pathData="M54,26.36 C62.06,26.36 70.13,29.05 76.01,32.92 L75.17,52.74 C74.16,67.19 64.42,76.43 54,81.64 C43.58,76.43 33.84,67.19 32.83,52.74 L31.99,32.92 C37.87,29.05 45.94,26.36 54,26.36 Z"
-        android:strokeWidth="2.4"
-        android:strokeLineJoin="round">
-        <aapt:attr name="android:fillColor">
-            <gradient
-                android:type="linear"
-                android:startX="54"
-                android:startY="26.36"
-                android:endX="54"
-                android:endY="81.64">
-                <item android:offset="0.0" android:color="#940B1120" />
-                <item android:offset="1.0" android:color="#C70F172A" />
-            </gradient>
-        </aapt:attr>
-        <aapt:attr name="android:strokeColor">
-            <gradient
-                android:type="linear"
-                android:startX="32"
-                android:startY="28"
-                android:endX="76"
-                android:endY="80">
-                <item android:offset="0.0" android:color="#FF7DD3FC" />
-                <item android:offset="0.38" android:color="#FF38BDF8" />
-                <item android:offset="0.72" android:color="#FF3B82F6" />
-                <item android:offset="1.0" android:color="#FF2563EB" />
-            </gradient>
-        </aapt:attr>
-    </path>
+        android:pathData="M72.93,38.68 Q74.07,35.73 71.12,36.87 L35.09,50.81 Q30.94,52.41 35.18,53.77 L50.54,58.70 Q50.96,58.84 51.10,59.26 L56.03,74.62 Q57.39,78.86 58.99,74.71 Z"
+        android:fillColor="#2E0A1448" />
 
-    <!-- Left Pillar of Geometric "N" -->
-    <path
-        android:pathData="M44.93,41.48 L44.93,61.64"
-        android:strokeWidth="6.2"
-        android:strokeLineCap="round">
-        <aapt:attr name="android:strokeColor">
-            <gradient
-                android:type="linear"
-                android:startX="44.93"
-                android:startY="38.38"
-                android:endX="44.93"
-                android:endY="64.74">
-                <item android:offset="0.0" android:color="#FF3B82F6" />
-                <item android:offset="1.0" android:color="#FF1D4ED8" />
-            </gradient>
-        </aapt:attr>
-    </path>
+    <!-- Two-Facet Swift Paper-Plane Glyph -->
+    <group>
+        <clip-path
+            android:pathData="M72.63,37.18 Q73.77,34.23 70.82,35.37 L34.79,49.31 Q30.64,50.91 34.88,52.27 L50.24,57.20 Q50.66,57.34 50.80,57.76 L55.73,73.12 Q57.09,77.36 58.69,73.21 Z" />
 
-    <!-- Right Pillar of Geometric "N" -->
-    <path
-        android:pathData="M63.07,41.48 L63.07,61.64"
-        android:strokeWidth="6.2"
-        android:strokeLineCap="round">
-        <aapt:attr name="android:strokeColor">
-            <gradient
-                android:type="linear"
-                android:startX="63.07"
-                android:startY="38.38"
-                android:endX="63.07"
-                android:endY="64.74">
-                <item android:offset="0.0" android:color="#FF38BDF8" />
-                <item android:offset="1.0" android:color="#FF0284C7" />
-            </gradient>
-        </aapt:attr>
-    </path>
+        <!-- Sunlit Pure-White Upper Facet -->
+        <path android:pathData="M24,24h60v60h-60z">
+            <aapt:attr name="android:fillColor">
+                <gradient
+                    android:type="linear"
+                    android:startX="36"
+                    android:startY="35"
+                    android:endX="58"
+                    android:endY="64">
+                    <item android:offset="0.0" android:color="#FFFFFFFF" />
+                    <item android:offset="1.0" android:color="#FFF5F9FF" />
+                </gradient>
+            </aapt:attr>
+        </path>
 
-    <!-- Subtle Ribbon Shadow Under Diagonal Beam -->
-    <path
-        android:pathData="M44.93,42.32 L63.07,62.48"
-        android:strokeColor="#730B1120"
-        android:strokeWidth="6.8"
-        android:strokeLineCap="round" />
-
-    <!-- Luminous Diagonal Tunnel Ribbon -->
-    <path
-        android:pathData="M44.93,41.48 L63.07,61.64"
-        android:strokeWidth="6.2"
-        android:strokeLineCap="round">
-        <aapt:attr name="android:strokeColor">
-            <gradient
-                android:type="linear"
-                android:startX="42"
-                android:startY="38.5"
-                android:endX="66"
-                android:endY="64.5">
-                <item android:offset="0.0" android:color="#FFF0F9FF" />
-                <item android:offset="0.48" android:color="#FF7DD3FC" />
-                <item android:offset="1.0" android:color="#FF38BDF8" />
-            </gradient>
-        </aapt:attr>
-    </path>
+        <!-- Subtle Silver-Blue Underside Facet -->
+        <path android:pathData="M108,0 L0,108 L108,108 Z">
+            <aapt:attr name="android:fillColor">
+                <gradient
+                    android:type="linear"
+                    android:startX="73.77"
+                    android:startY="34.23"
+                    android:endX="57.09"
+                    android:endY="77.36">
+                    <item android:offset="0.0" android:color="#FFDFEDFF" />
+                    <item android:offset="1.0" android:color="#FFB8D4FD" />
+                </gradient>
+            </aapt:attr>
+        </path>
+    </group>
 </vector>

@@ -5,19 +5,8 @@
     android:viewportWidth="24"
     android:viewportHeight="24">
 
-    <!-- Quick Settings Tile & VPN Notification Monochrome Shield + "N" -->
+    <!-- Quick Settings Tile & VPN Notification Monochrome Swift Paper-Plane -->
     <path
-        android:pathData="M12,2.2 C14.86,2.2 17.72,3.15 19.8,4.52 L19.51,11.55 C19.15,16.68 15.69,19.95 12,21.8 C8.31,19.95 4.85,16.68 4.49,11.55 L4.2,4.52 C6.28,3.15 9.14,2.2 12,2.2 Z"
-        android:fillColor="#00000000"
-        android:strokeColor="#FFFFFFFF"
-        android:strokeWidth="1.85"
-        android:strokeLineJoin="round" />
-
-    <path
-        android:pathData="M8.8,15.3 L8.8,7.9 L15.2,15.3 L15.2,7.9"
-        android:fillColor="#00000000"
-        android:strokeColor="#FFFFFFFF"
-        android:strokeWidth="2.1"
-        android:strokeLineCap="round"
-        android:strokeLineJoin="round" />
+        android:pathData="M20.36,4.40 Q20.84,3.16 19.60,3.64 L4.39,9.52 Q2.64,10.20 4.43,10.77 L10.91,12.85 Q11.09,12.91 11.15,13.09 L13.23,19.57 Q13.80,21.36 14.48,19.61 Z"
+        android:fillColor="#FFFFFFFF" />
 </vector>

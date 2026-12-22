@@ -39,6 +39,8 @@ impl TrayHandles {
             let _ = self.tray.set_tooltip(Some(tooltip));
             if let Ok(icon) = build_tray_icon(running) {
                 let _ = self.tray.set_icon(Some(icon));
+                #[cfg(target_os = "macos")]
+                self.tray.set_icon_as_template(true);
             }
         }
         if self.last_mode.get() != Some(mode) {
@@ -77,10 +79,13 @@ pub fn create_system_tray(initial_mode: RoutingMode) -> Result<TrayHandles, Stri
     let _ = menu.append(&item_quit);
 
     let icon = build_tray_icon(false)?;
-    let tray = TrayIconBuilder::new()
+    let builder = TrayIconBuilder::new()
         .with_tooltip("NaiveProxy UoT Client - 已停止")
         .with_menu(Box::new(menu))
-        .with_icon(icon)
+        .with_icon(icon);
+    #[cfg(target_os = "macos")]
+    let builder = builder.with_icon_as_template(true);
+    let tray = builder
         .build()
         .map_err(|e| format!("create tray icon failed: {e}"))?;
 
@@ -117,10 +122,29 @@ fn build_tray_icon(running: bool) -> Result<Icon, String> {
     Icon::from_rgba(rgba, size, size).map_err(|e| e.to_string())
 }
 
-/// Renders a crisp 32x32 Retina tray icon matching the NaiveProxy UoT brand emblem
-/// using 4x4 supersampled SDF geometry. Dynamically switches its palette and corner
-/// status badge between stopped (slate/blue) and running (vibrant emerald/cyan dot).
+/// Renders a crisp 32x32 (`@2x` Retina) minimalist paper-plane tray icon matching the
+/// macOS Sequoia app icon via 4x4 supersampled exact SDF geometry.
+///
+/// - macOS: monochrome black template pixels with alpha (`set_icon_as_template(true)`) so
+///   AppKit automatically adapts to Light and Dark menu bars; stopped renders a crisp hollow
+///   outline paper plane while running renders a solid filled plane with a bottom-right dot.
+/// - Windows/Linux: vibrant macOS royal-blue squircle badge with crisp two-facet white paper
+///   plane and an emerald active badge dot when running.
 fn render_tray_rgba(running: bool) -> (Vec<u8>, u32) {
+    #[cfg(target_os = "macos")]
+    {
+        render_tray_rgba_macos(running)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        render_tray_rgba_color(running)
+    }
+}
+
+fn render_supersampled<F>(sample: F) -> (Vec<u8>, u32)
+where
+    F: Fn(f32, f32) -> (f32, f32, f32, f32),
+{
     const SIZE: usize = 32;
     const SS: usize = 4;
     let mut rgba = vec![0u8; SIZE * SIZE * 4];
@@ -136,7 +160,7 @@ fn render_tray_rgba(running: bool) -> (Vec<u8>, u32) {
                 for sx in 0..SS {
                     let x = px as f32 + (sx as f32 + 0.5) / SS as f32;
                     let y = py as f32 + (sy as f32 + 0.5) / SS as f32;
-                    let (r, g, b, a) = sample_tray_pixel(x, y, running);
+                    let (r, g, b, a) = sample(x, y);
                     acc_r += r * a;
                     acc_g += g * a;
                     acc_b += b * a;
@@ -159,11 +183,167 @@ fn render_tray_rgba(running: bool) -> (Vec<u8>, u32) {
     (rgba, SIZE as u32)
 }
 
+#[derive(Clone, Copy)]
+struct PlaneQuad {
+    tip: (f32, f32),
+    left: (f32, f32),
+    notch: (f32, f32),
+    right: (f32, f32),
+}
+
+impl PlaneQuad {
+    /// Constructs our unified 45°-upward-right swift paper plane scaled from the
+    /// 1024x1024 master geometry (`u_T=320, u_M=-164, u_C=-54, v_wing=±214`).
+    fn unified(cx: f32, cy: f32, scale: f32) -> Self {
+        let inv_s2 = std::f32::consts::FRAC_1_SQRT_2;
+        let pt = |u: f32, v: f32| -> (f32, f32) {
+            (cx + (u - v) * inv_s2 * scale, cy + (-u - v) * inv_s2 * scale)
+        };
+        Self {
+            tip: pt(320.0, 0.0),
+            left: pt(-164.0, 214.0),
+            notch: pt(-54.0, 0.0),
+            right: pt(-164.0, -214.0),
+        }
+    }
+
+    /// Exact Euclidean signed distance to the outer contour of the dart polygon
+    /// (negative inside, positive outside, zero along the four outer edges).
+    fn sd(&self, x: f32, y: f32) -> f32 {
+        let d_edge = sd_segment(x, y, self.tip.0, self.tip.1, self.left.0, self.left.1)
+            .min(sd_segment(
+                x,
+                y,
+                self.left.0,
+                self.left.1,
+                self.notch.0,
+                self.notch.1,
+            ))
+            .min(sd_segment(
+                x,
+                y,
+                self.notch.0,
+                self.notch.1,
+                self.right.0,
+                self.right.1,
+            ))
+            .min(sd_segment(
+                x,
+                y,
+                self.right.0,
+                self.right.1,
+                self.tip.0,
+                self.tip.1,
+            ));
+        let inside = point_in_triangle(x, y, self.tip, self.left, self.notch)
+            || point_in_triangle(x, y, self.tip, self.notch, self.right);
+        if inside { -d_edge } else { d_edge }
+    }
+
+    /// Distance to the outer contour only (unsigned).
+    #[cfg(any(target_os = "macos", test))]
+    fn edge_dist(&self, x: f32, y: f32) -> f32 {
+        sd_segment(x, y, self.tip.0, self.tip.1, self.left.0, self.left.1)
+            .min(sd_segment(
+                x,
+                y,
+                self.left.0,
+                self.left.1,
+                self.notch.0,
+                self.notch.1,
+            ))
+            .min(sd_segment(
+                x,
+                y,
+                self.notch.0,
+                self.notch.1,
+                self.right.0,
+                self.right.1,
+            ))
+            .min(sd_segment(
+                x,
+                y,
+                self.right.0,
+                self.right.1,
+                self.tip.0,
+                self.tip.1,
+            ))
+    }
+
+    /// Returns true if `(x, y)` lies on the lower-right shaded underside of the spine `tip -> notch`.
+    #[cfg(any(not(target_os = "macos"), test))]
+    fn is_lower_facet(&self, x: f32, y: f32) -> bool {
+        let dx = self.notch.0 - self.tip.0;
+        let dy = self.notch.1 - self.tip.1;
+        // Cross product `(notch - tip) x (p - tip)` is negative on the lower-right side
+        // in top-left screen coordinates.
+        dx * (y - self.tip.1) - dy * (x - self.tip.0) <= 0.0
+    }
+}
+
+#[inline]
+fn point_in_triangle(px: f32, py: f32, a: (f32, f32), b: (f32, f32), c: (f32, f32)) -> bool {
+    let cross = |p1: (f32, f32), p2: (f32, f32)| -> f32 {
+        (px - p2.0) * (p1.1 - p2.1) - (p1.0 - p2.0) * (py - p2.1)
+    };
+    let d1 = cross(a, b);
+    let d2 = cross(b, c);
+    let d3 = cross(c, a);
+    let has_neg = d1 < 0.0 || d2 < 0.0 || d3 < 0.0;
+    let has_pos = d1 > 0.0 || d2 > 0.0 || d3 > 0.0;
+    !(has_neg && has_pos)
+}
+
+#[inline]
+fn sd_segment(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
+    let pax = px - ax;
+    let pay = py - ay;
+    let bax = bx - ax;
+    let bay = by - ay;
+    let h = ((pax * bax + pay * bay) / (bax * bax + bay * bay)).clamp(0.0, 1.0);
+    let dx = pax - bax * h;
+    let dy = pay - bay * h;
+    (dx * dx + dy * dy).sqrt()
+}
+
+/// macOS menu bar template icon (`rgb = 0,0,0` with smooth antialiased alpha).
+#[cfg(any(target_os = "macos", test))]
+fn render_tray_rgba_macos(running: bool) -> (Vec<u8>, u32) {
+    // Slightly inset outline geometry so stopped (outline) and running (filled) share
+    // identical visual outer bounds in the macOS menu bar.
+    let plane_filled = PlaneQuad::unified(16.5, 15.5, 0.0465);
+    let plane_outline = PlaneQuad::unified(16.5, 15.5, 0.0445);
+
+    render_supersampled(|x, y| {
+        let alpha = if running {
+            // Solid filled swift paper-plane silhouette (softly rounded tips via +0.65px offset)
+            let d_plane = plane_filled.sd(x, y) - 0.65;
+            // Crisp status badge dot cleanly nested in the open lower-right pocket
+            let dx = x - 25.6;
+            let dy = y - 25.6;
+            let d_dot = (dx * dx + dy * dy).sqrt() - 3.0;
+            if d_plane <= 0.0 || d_dot <= 0.0 {
+                1.0
+            } else {
+                0.0
+            }
+        } else {
+            // Clean hollow outline paper plane (2.4px stroke = 1.2pt at @2x Retina)
+            let d_stroke = plane_outline.edge_dist(x, y) - 1.2;
+            if d_stroke <= 0.0 { 1.0 } else { 0.0 }
+        };
+        // macOS template images strictly use monochrome black pixels + alpha channel
+        (0.0, 0.0, 0.0, alpha)
+    })
+}
+
+#[cfg(any(not(target_os = "macos"), test))]
 #[inline]
 fn lerp(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t.clamp(0.0, 1.0)
 }
 
+#[cfg(any(not(target_os = "macos"), test))]
 #[inline]
 fn lerp_rgb(c0: [f32; 3], c1: [f32; 3], t: f32) -> [f32; 3] {
     [
@@ -173,6 +353,7 @@ fn lerp_rgb(c0: [f32; 3], c1: [f32; 3], t: f32) -> [f32; 3] {
     ]
 }
 
+#[cfg(any(not(target_os = "macos"), test))]
 #[inline]
 fn blend_over(dst: [f32; 4], src: [f32; 4]) -> [f32; 4] {
     let sa = src[3];
@@ -189,6 +370,7 @@ fn blend_over(dst: [f32; 4], src: [f32; 4]) -> [f32; 4] {
     ]
 }
 
+#[cfg(any(not(target_os = "macos"), test))]
 #[inline]
 fn sd_rounded_box(px: f32, py: f32, cx: f32, cy: f32, hx: f32, hy: f32, r: f32) -> f32 {
     let qx = (px - cx).abs() - (hx - r);
@@ -198,101 +380,83 @@ fn sd_rounded_box(px: f32, py: f32, cx: f32, cy: f32, hx: f32, hy: f32, r: f32) 
     (ox * ox + oy * oy).sqrt() + qx.max(qy).min(0.0) - r
 }
 
-#[inline]
-fn sd_segment(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
-    let pax = px - ax;
-    let pay = py - ay;
-    let bax = bx - ax;
-    let bay = by - ay;
-    let h = ((pax * bax + pay * bay) / (bax * bax + bay * bay)).clamp(0.0, 1.0);
-    let dx = pax - bax * h;
-    let dy = pay - bay * h;
-    (dx * dx + dy * dy).sqrt()
-}
+/// Windows / Linux full-color tray icon: vibrant macOS Sequoia royal-blue squircle badge
+/// carrying the two-facet white paper plane, plus an emerald active dot when running.
+#[cfg(any(not(target_os = "macos"), test))]
+fn render_tray_rgba_color(running: bool) -> (Vec<u8>, u32) {
+    let plane = PlaneQuad::unified(16.4, 15.6, 0.0365);
 
-fn sample_tray_pixel(x: f32, y: f32, running: bool) -> (f32, f32, f32, f32) {
-    let mut color = [0.0f32; 4];
+    render_supersampled(|x, y| {
+        let mut color = [0.0f32; 4];
 
-    // 1. Rounded squircle background matching #0f172a -> #1e3a8a palette
-    let d_box = sd_rounded_box(x, y, 16.0, 16.0, 13.8, 13.8, 6.4);
-    if d_box <= 0.0 {
-        let diag_t = ((x - 2.2) + (y - 2.2)) / 55.2;
-        let bg = if running {
-            lerp_rgb([15.0 / 255.0, 23.0 / 255.0, 42.0 / 255.0], [30.0 / 255.0, 58.0 / 255.0, 138.0 / 255.0], diag_t)
-        } else {
-            lerp_rgb([15.0 / 255.0, 23.0 / 255.0, 42.0 / 255.0], [30.0 / 255.0, 41.0 / 255.0, 68.0 / 255.0], diag_t)
-        };
-        color = [bg[0], bg[1], bg[2], 1.0];
-
-        // Crisp inner rim highlight (1.2px border)
-        if d_box > -1.35 {
-            let rim = if running {
-                lerp_rgb([56.0 / 255.0, 189.0 / 255.0, 248.0 / 255.0], [37.0 / 255.0, 99.0 / 255.0, 235.0 / 255.0], diag_t)
+        // 1. macOS Sequoia blue-to-indigo squircle badge
+        let d_box = sd_rounded_box(x, y, 16.0, 16.0, 14.0, 14.0, 6.4);
+        if d_box <= 0.0 {
+            let diag_t = ((x - 2.0) + (y - 2.0)) / 56.0;
+            let bg = if running {
+                if diag_t < 0.55 {
+                    lerp_rgb(
+                        [52.0 / 255.0, 152.0 / 255.0, 1.0],
+                        [29.0 / 255.0, 94.0 / 255.0, 1.0],
+                        diag_t / 0.55,
+                    )
+                } else {
+                    lerp_rgb(
+                        [29.0 / 255.0, 94.0 / 255.0, 1.0],
+                        [63.0 / 255.0, 55.0 / 255.0, 201.0 / 255.0],
+                        (diag_t - 0.55) / 0.45,
+                    )
+                }
             } else {
-                lerp_rgb([100.0 / 255.0, 116.0 / 255.0, 139.0 / 255.0], [59.0 / 255.0, 130.0 / 255.0, 246.0 / 255.0], diag_t)
+                // Slightly muted steel-blue when stopped so active state stands out clearly
+                lerp_rgb(
+                    [71.0 / 255.0, 118.0 / 255.0, 196.0 / 255.0],
+                    [56.0 / 255.0, 66.0 / 255.0, 138.0 / 255.0],
+                    diag_t,
+                )
             };
-            color = blend_over(color, [rim[0], rim[1], rim[2], 0.72]);
+            color = [bg[0], bg[1], bg[2], 1.0];
+
+            // Crisp top inner specular highlight
+            if d_box > -1.2 {
+                let top_t = ((20.0 - y) / 18.0).clamp(0.0, 1.0);
+                color = blend_over(color, [1.0, 1.0, 1.0, 0.38 * top_t]);
+            }
+
+            // 2. Two-facet crisp white paper plane
+            let d_plane = plane.sd(x, y) - 0.45;
+            if d_plane <= 0.0 {
+                let rgb = if plane.is_lower_facet(x, y) {
+                    [204.0 / 255.0, 224.0 / 255.0, 254.0 / 255.0]
+                } else {
+                    [1.0, 1.0, 1.0]
+                };
+                color = blend_over(color, [rgb[0], rgb[1], rgb[2], 1.0]);
+            }
         }
 
-        // 2. Geometric "N" network emblem (matching app-icon.svg)
-        let cap_r = 2.05f32;
-        let d_left = sd_segment(x, y, 10.8, 10.0, 10.8, 22.0) - cap_r;
-        let d_right = sd_segment(x, y, 21.2, 10.0, 21.2, 22.0) - cap_r;
-        let d_diag = sd_segment(x, y, 10.8, 10.0, 21.2, 22.0) - cap_r;
-        let v_t = (y - 8.0) / 16.0;
+        // 3. Vibrant emerald status dot when running
+        if running {
+            let bx = x - 25.2;
+            let by = y - 25.2;
+            let d_dot = (bx * bx + by * by).sqrt();
+            if d_dot <= 5.2 {
+                // Subtle dark cutout ring for crisp separation on light/dark taskbars
+                color = [15.0 / 255.0, 23.0 / 255.0, 66.0 / 255.0, 1.0];
+                if d_dot <= 3.7 {
+                    let dot_t = ((bx + by + 7.4) / 14.8).clamp(0.0, 1.0);
+                    let dot_rgb = lerp_rgb(
+                        [52.0 / 255.0, 211.0 / 255.0, 153.0 / 255.0],
+                        [16.0 / 255.0, 185.0 / 255.0, 129.0 / 255.0],
+                        dot_t,
+                    );
+                    color = [dot_rgb[0], dot_rgb[1], dot_rgb[2], 1.0];
+                }
+            }
+        }
 
-        if d_left <= 0.0 {
-            let c = if running {
-                lerp_rgb([59.0 / 255.0, 130.0 / 255.0, 246.0 / 255.0], [29.0 / 255.0, 78.0 / 255.0, 216.0 / 255.0], v_t)
-            } else {
-                lerp_rgb([100.0 / 255.0, 116.0 / 255.0, 139.0 / 255.0], [71.0 / 255.0, 85.0 / 255.0, 105.0 / 255.0], v_t)
-            };
-            color = blend_over(color, [c[0], c[1], c[2], 1.0]);
-        }
-        if d_right <= 0.0 {
-            let c = if running {
-                lerp_rgb([56.0 / 255.0, 189.0 / 255.0, 248.0 / 255.0], [2.0 / 255.0, 132.0 / 255.0, 199.0 / 255.0], v_t)
-            } else {
-                lerp_rgb([148.0 / 255.0, 163.0 / 255.0, 184.0 / 255.0], [100.0 / 255.0, 116.0 / 255.0, 139.0 / 255.0], v_t)
-            };
-            color = blend_over(color, [c[0], c[1], c[2], 1.0]);
-        }
-        // Subtle shadow beneath diagonal ribbon
-        let d_diag_sh = sd_segment(x, y - 0.8, 10.8, 10.0, 21.2, 22.0) - (cap_r + 0.55);
-        if d_diag_sh <= 0.0 && d_diag > 0.0 && (d_left <= 0.0 || d_right <= 0.0) {
-            color = blend_over(color, [11.0 / 255.0, 17.0 / 255.0, 32.0 / 255.0, 0.52]);
-        }
-        if d_diag <= 0.0 {
-            let c = if running {
-                lerp_rgb([240.0 / 255.0, 249.0 / 255.0, 1.0], [56.0 / 255.0, 189.0 / 255.0, 248.0 / 255.0], v_t)
-            } else {
-                lerp_rgb([226.0 / 255.0, 232.0 / 255.0, 240.0 / 255.0], [148.0 / 255.0, 163.0 / 255.0, 184.0 / 255.0], v_t)
-            };
-            color = blend_over(color, [c[0], c[1], c[2], 1.0]);
-        }
-    }
-
-    // 3. Dynamic corner status indicator dot (bottom-right)
-    let bx = x - 25.0;
-    let by = y - 25.0;
-    let d_dot = (bx * bx + by * by).sqrt();
-    if d_dot <= 5.4 {
-        // Dark cutout ring so indicator stays crisp against both light and dark OS bars
-        color = [11.0 / 255.0, 17.0 / 255.0, 32.0 / 255.0, 1.0];
-        if d_dot <= 3.9 {
-            let dot_t = ((bx + by + 7.8) / 15.6).clamp(0.0, 1.0);
-            let dot_rgb = if running {
-                // Vibrant emerald-cyan active dot (#34d399 -> #10b981)
-                lerp_rgb([52.0 / 255.0, 211.0 / 255.0, 153.0 / 255.0], [16.0 / 255.0, 185.0 / 255.0, 129.0 / 255.0], dot_t)
-            } else {
-                // Slate-blue standby dot (#94a3b8 -> #475569)
-                lerp_rgb([148.0 / 255.0, 163.0 / 255.0, 184.0 / 255.0], [71.0 / 255.0, 85.0 / 255.0, 105.0 / 255.0], dot_t)
-            };
-            color = [dot_rgb[0], dot_rgb[1], dot_rgb[2], 1.0];
-        }
-    }
-
-    (color[0], color[1], color[2], color[3])
+        (color[0], color[1], color[2], color[3])
+    })
 }
 
 #[cfg(test)]
@@ -310,5 +474,39 @@ mod tests {
         assert_ne!(stopped, running);
         assert!(build_tray_icon(false).is_ok());
         assert!(build_tray_icon(true).is_ok());
+    }
+
+    #[test]
+    fn macos_template_icons_are_monochrome_black_with_distinct_coverage() {
+        let (stopped, _) = render_tray_rgba_macos(false);
+        let (running, _) = render_tray_rgba_macos(true);
+        assert_ne!(stopped, running);
+
+        let mut stopped_alpha_sum: u64 = 0;
+        let mut running_alpha_sum: u64 = 0;
+        for chunk in stopped.chunks_exact(4) {
+            assert_eq!(chunk[0], 0, "template R must be 0");
+            assert_eq!(chunk[1], 0, "template G must be 0");
+            assert_eq!(chunk[2], 0, "template B must be 0");
+            stopped_alpha_sum += u64::from(chunk[3]);
+        }
+        for chunk in running.chunks_exact(4) {
+            assert_eq!(chunk[0], 0, "template R must be 0");
+            assert_eq!(chunk[1], 0, "template G must be 0");
+            assert_eq!(chunk[2], 0, "template B must be 0");
+            running_alpha_sum += u64::from(chunk[3]);
+        }
+        // Hollow outline should have significantly less alpha coverage than filled + badge dot
+        assert!(stopped_alpha_sum > 10_000);
+        assert!(running_alpha_sum > stopped_alpha_sum);
+    }
+
+    #[test]
+    fn color_tray_icons_render_distinct_states() {
+        let (stopped, s1) = render_tray_rgba_color(false);
+        let (running, s2) = render_tray_rgba_color(true);
+        assert_eq!(s1, 32);
+        assert_eq!(s2, 32);
+        assert_ne!(stopped, running);
     }
 }

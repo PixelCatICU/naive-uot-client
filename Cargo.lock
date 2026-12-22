@@ -3074,7 +3074,7 @@ dependencies = [
 
 [[package]]
 name = "naive-core"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
  "libc",
  "qrcode",
@@ -3088,7 +3088,7 @@ dependencies = [
 
 [[package]]
 name = "naive-desktop"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
  "libc",
  "naive-core",
@@ -3101,7 +3101,7 @@ dependencies = [
 
 [[package]]
 name = "naive-ui"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
  "naive-core",
  "slint",

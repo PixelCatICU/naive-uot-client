@@ -66,6 +66,25 @@ impl Drop for AtomicResetGuard {
     }
 }
 
+fn load_theme_mode(data_dir: &std::path::Path) -> i32 {
+    let raw = fs::read_to_string(data_dir.join("ui_theme.txt")).unwrap_or_default();
+    match raw.trim() {
+        "light" => 1,
+        "dark" => 2,
+        _ => 0,
+    }
+}
+
+fn save_theme_mode(data_dir: &std::path::Path, mode: i32) {
+    let label = match mode {
+        1 => "light",
+        2 => "dark",
+        _ => "auto",
+    };
+    let _ = fs::create_dir_all(data_dir);
+    let _ = fs::write(data_dir.join("ui_theme.txt"), label);
+}
+
 fn routing_mode_zh(mode: RoutingMode) -> &'static str {
     match mode {
         RoutingMode::BypassCn => "绕过大陆",
@@ -104,11 +123,20 @@ pub fn build_main_window(
     let win = MainWindow::new()?;
     win.set_is_android(bridge.is_android());
     win.set_app_version(SharedString::from(format!("v{}", env!("CARGO_PKG_VERSION"))));
+    win.set_theme_mode(load_theme_mode(ctrl.data_dir()));
 
     sync_static_ui(&win, &ctrl);
     sync_live_ui(&win, &ctrl);
     if ctrl.config().nodes.is_empty() {
         win.set_show_add_drawer(true);
+    }
+
+    // 0. Persist user theme mode preference (0=auto, 1=light, 2=dark)
+    {
+        let c = ctrl.clone();
+        win.on_theme_mode_changed(move |mode| {
+            save_theme_mode(c.data_dir(), mode);
+        });
     }
 
     let toggling = Arc::new(AtomicBool::new(false));
@@ -1522,18 +1550,30 @@ mod tests {
             let _ = std::fs::create_dir_all(dir);
         }
 
-        let render_shot = |name: &str, w: u32, h: u32| {
+        let render_shot = |name: &str, w: u32, h: u32, expect_dark: bool| {
             sw_window.set_size(PhysicalSize::new(w, h));
             slint::platform::update_timers_and_animations();
             let mut buf = vec![Rgb8Pixel::new(0, 0, 0); (w * h) as usize];
             sw_window.draw_if_needed(|renderer| {
                 renderer.render(&mut buf, w as usize);
             });
-            // Ensure we rendered non-blank pixels
+            // Ensure we rendered non-blank pixels and expected Light vs Dark canvas tone
             assert!(
                 buf.iter().any(|p| p.r > 15 || p.g > 15 || p.b > 15),
                 "rendered frame {name} should not be blank"
             );
+            if expect_dark {
+                assert!(
+                    buf.iter()
+                        .any(|p| p.r >= 24 && p.r <= 48 && p.g >= 24 && p.g <= 48),
+                    "rendered dark frame {name} should use macOS graphite dark palette"
+                );
+            } else {
+                assert!(
+                    buf.iter().any(|p| p.r >= 235 && p.g >= 235 && p.b >= 235),
+                    "rendered light frame {name} should use macOS light palette"
+                );
+            }
             if let Some(ref dir) = dump_dir {
                 let mut ppm = format!("P6\n{w} {h}\n255\n").into_bytes();
                 ppm.reserve((w * h * 3) as usize);
@@ -1546,51 +1586,87 @@ mod tests {
             }
         };
 
-        // Desktop 980x700 across all 4 tabs + expanded states
+        // Desktop 980x700 — macOS Light Mode
         win.set_is_android(false);
+        win.set_theme_mode(1);
+        assert!(!win.get_is_dark());
         win.set_active_tab(0);
+        win.set_routing_picker_open(false);
+        win.set_selected_detail_id("".into());
+        win.set_show_add_drawer(false);
+        render_shot("desktop_light_tab0_home", 980, 700, false);
+
         win.set_routing_picker_open(true);
         win.set_selected_detail_id("n1".into());
-        win.set_show_add_drawer(false);
-        render_shot("desktop_tab0_home", 980, 700);
-
-        win.set_routing_picker_open(false);
-        win.set_show_add_drawer(true);
-        win.set_add_drawer_mode(1);
-        render_shot("desktop_tab0_drawer", 980, 700);
-
-        win.set_show_add_drawer(false);
-        win.set_active_tab(1);
-        render_shot("desktop_tab1_config", 980, 700);
-
-        win.set_active_tab(2);
-        render_shot("desktop_tab2_data", 980, 700);
-
-        win.set_active_tab(3);
-        render_shot("desktop_tab3_settings", 980, 700);
-
-        // Mobile 360x720 (Android compact mode) across all 4 tabs + expanded states
-        win.set_is_android(true);
-        win.set_active_tab(0);
-        win.set_routing_picker_open(true);
-        win.set_selected_detail_id("n2".into());
-        win.set_show_add_drawer(false);
-        render_shot("mobile_360_tab0_home", 360, 720);
+        render_shot("desktop_light_tab0_expanded", 980, 700, false);
 
         win.set_routing_picker_open(false);
         win.set_selected_detail_id("".into());
         win.set_show_add_drawer(true);
         win.set_add_drawer_mode(1);
-        render_shot("mobile_360_tab0_drawer", 360, 720);
+        render_shot("desktop_light_tab0_drawer", 980, 700, false);
 
         win.set_show_add_drawer(false);
         win.set_active_tab(1);
-        render_shot("mobile_360_tab1_config", 360, 720);
+        render_shot("desktop_light_tab1_config", 980, 700, false);
 
         win.set_active_tab(2);
-        render_shot("mobile_360_tab2_data", 360, 720);
+        render_shot("desktop_light_tab2_data", 980, 700, false);
 
         win.set_active_tab(3);
-        render_shot("mobile_360_tab3_settings", 360, 720);
+        render_shot("desktop_light_tab3_settings", 980, 700, false);
+
+        // Desktop 980x700 — macOS Dark Mode (Sequoia graphite)
+        win.set_theme_mode(2);
+        assert!(win.get_is_dark());
+        win.set_active_tab(0);
+        win.set_routing_picker_open(false);
+        win.set_selected_detail_id("".into());
+        win.set_show_add_drawer(false);
+        render_shot("desktop_dark_tab0_home", 980, 700, true);
+
+        win.set_routing_picker_open(true);
+        win.set_selected_detail_id("n1".into());
+        render_shot("desktop_dark_tab0_expanded", 980, 700, true);
+
+        win.set_routing_picker_open(false);
+        win.set_selected_detail_id("".into());
+        win.set_active_tab(1);
+        render_shot("desktop_dark_tab1_config", 980, 700, true);
+
+        win.set_active_tab(2);
+        render_shot("desktop_dark_tab2_data", 980, 700, true);
+
+        win.set_active_tab(3);
+        render_shot("desktop_dark_tab3_settings", 980, 700, true);
+
+        // Mobile 360x720 (Android compact mode) — Light & Dark
+        win.set_is_android(true);
+        win.set_theme_mode(1);
+        win.set_active_tab(0);
+        win.set_routing_picker_open(false);
+        win.set_selected_detail_id("n2".into());
+        win.set_show_add_drawer(false);
+        render_shot("mobile_light_360_tab0_home", 360, 720, false);
+
+        win.set_selected_detail_id("".into());
+        win.set_show_add_drawer(true);
+        win.set_add_drawer_mode(1);
+        render_shot("mobile_light_360_tab0_drawer", 360, 720, false);
+
+        win.set_show_add_drawer(false);
+        win.set_active_tab(1);
+        render_shot("mobile_light_360_tab1_config", 360, 720, false);
+
+        win.set_active_tab(2);
+        render_shot("mobile_light_360_tab2_data", 360, 720, false);
+
+        win.set_active_tab(3);
+        render_shot("mobile_light_360_tab3_settings", 360, 720, false);
+
+        win.set_theme_mode(2);
+        win.set_active_tab(0);
+        win.set_selected_detail_id("n2".into());
+        render_shot("mobile_dark_360_tab0_home", 360, 720, true);
     }
 }
