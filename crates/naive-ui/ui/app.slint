@@ -20,67 +20,73 @@ export struct RuleRow {
     has-backup: bool,
 }
 
-// ================= MACOS SEQUOIA ADAPTIVE THEME (LIGHT + DARK) =================
+// ================= LIBRARIES.DEV MONOCHROME STUDIO THEME (LIGHT + DARK) =================
 
-global MacTheme {
+global StudioTheme {
     in-out property <int> mode: 0; // 0=跟随系统, 1=浅色, 2=深色
     out property <bool> dark: mode == 2 || (mode == 0 && Palette.color-scheme == ColorScheme.dark);
 
-    // Surfaces
-    out property <color> canvas: dark ? #1c1c1e : #f5f5f7;
-    out property <color> sidebar: dark ? #232327 : #eceef2;
-    out property <color> toolbar: dark ? #242428 : #f9f9fb;
-    out property <color> card: dark ? #2c2c2e : #ffffff;
-    out property <color> card-hover: dark ? #343438 : #f5f7fa;
-    out property <color> card-inset: dark ? #242428 : #f5f5f7;
+    // Surfaces (libraries.dev gallery paper light / matte obsidian dark)
+    out property <color> canvas: dark ? #0e0e10 : #fdfdfd;
+    out property <color> sidebar: dark ? #141416 : #f6f6f7;
+    out property <color> toolbar: dark ? #111113 : #fdfdfd;
+    out property <color> card: dark ? #18181b : #ffffff;
+    out property <color> card-hover: dark ? #1f1f23 : #f7f7f8;
+    out property <color> card-inset: dark ? #131316 : #f8f8f9;
 
-    // Hairline borders & dividers
-    out property <color> border: dark ? #3a3a3f : #e2e2e7;
-    out property <color> divider: dark ? #36363b : #ebebef;
+    // Ultra-delicate hairline borders & dividers
+    out property <color> border: dark ? #27272b : #ebebed;
+    out property <color> divider: dark ? #232327 : #f0f0f2;
 
-    // Typography
-    out property <color> text-primary: dark ? #f5f5f7 : #1d1d1f;
-    out property <color> text-secondary: dark ? #98989d : #6e6e73;
-    out property <color> text-tertiary: dark ? #787880 : #8e8e93;
+    // Stark Studio Typography
+    out property <color> text-primary: dark ? #f5f5f5 : #0d0d0d;
+    out property <color> text-secondary: dark ? #9a9aa2 : #6c6c6c;
+    out property <color> text-tertiary: dark ? #6e6e77 : #8f8f8f;
 
-    // Apple Semantic Accents & Soft Tints
-    out property <color> blue: dark ? #0a84ff : #007aff;
-    out property <color> blue-hover: dark ? #2d96ff : #0066d6;
-    out property <color> blue-press: dark ? #006be0 : #0058ba;
-    out property <color> blue-soft: dark ? #19324d : #e8f2ff;
-    out property <color> blue-row: dark ? #1d3147 : #f0f6ff;
-    out property <color> blue-border: dark ? #2b5580 : #b8d8ff;
+    // Signature Monochrome Studio Accents (ZERO generic blue)
+    out property <color> accent: dark ? #f5f5f5 : #0d0d0d;
+    out property <color> accent-hover: dark ? #e4e4e7 : #262626;
+    out property <color> accent-press: dark ? #d4d4d8 : #000000;
+    out property <color> accent-fg: dark ? #0d0d0d : #ffffff;
+    out property <color> accent-soft: dark ? #242429 : #ececef;
+    out property <color> accent-row: dark ? #202025 : #f5f5f7;
+    out property <color> accent-border: dark ? #3f3f46 : #d4d4d8;
+    out property <color> sidebar-active-text: dark ? #ffffff : #0d0d0d;
 
-    out property <color> green: dark ? #30d158 : #34c759;
-    out property <color> green-soft: dark ? #193a25 : #e8f8ec;
+    // Purposeful Semantic Status Colors ONLY
+    out property <color> green: dark ? #22c55e : #16a34a;
+    out property <color> green-soft: dark ? #11291b : #ecfdf3;
+    out property <color> green-border: dark ? #1f4d32 : #a7f3d0;
 
-    out property <color> amber: dark ? #ff9f0a : #ff9500;
-    out property <color> amber-soft: dark ? #3f2f16 : #fff4e5;
+    out property <color> amber: dark ? #f59e0b : #d97706;
+    out property <color> amber-soft: dark ? #2c2110 : #fef3c7;
 
-    out property <color> red: dark ? #ff453a : #ff3b30;
-    out property <color> red-soft: dark ? #401e1c : #ffeceb;
-    out property <color> red-hover: dark ? #522523 : #ffd9d6;
-    out property <color> red-border: dark ? #662d2a : #ffc2be;
+    out property <color> red: dark ? #ef4444 : #dc2626;
+    out property <color> red-soft: dark ? #2e1517 : #fef2f2;
+    out property <color> red-hover: dark ? #3d1c1f : #fee2e2;
+    out property <color> red-border: dark ? #572429 : #fecaca;
 
     // Controls
-    out property <color> switch-off: dark ? #48484c : #d1d1d6;
-    out property <color> segment-track: dark ? #202024 : #e5e5ea;
-    out property <color> segment-active: dark ? #3a3a3f : #ffffff;
-    out property <color> segment-active-border: dark ? #4a4a52 : #d6d6dc;
-    out property <color> btn-bg: dark ? #36363b : #ffffff;
-    out property <color> btn-hover: dark ? #414147 : #f5f5f7;
-    out property <color> btn-press: dark ? #2e2e33 : #ebebef;
-    out property <color> btn-border: dark ? #48484f : #d2d2d7;
-    out property <color> badge-neutral: dark ? #38383d : #f0f0f5;
-    out property <color> radio-off: dark ? #5c5c66 : #c7c7cc;
-    out property <color> sidebar-hover: dark ? #2d2d32 : #e2e5eb;
-    out property <color> toast-text: dark ? #dcecff : #004999;
+    out property <color> switch-off: dark ? #323238 : #d4d4d8;
+    out property <color> segment-track: dark ? #222226 : #f3f3f4;
+    out property <color> segment-active: dark ? #303036 : #ffffff;
+    out property <color> segment-active-border: dark ? #3f3f46 : #e4e4e7;
+    out property <color> btn-bg: dark ? #222226 : #ffffff;
+    out property <color> btn-hover: dark ? #2b2b30 : #f4f4f5;
+    out property <color> btn-press: dark ? #1c1c20 : #ebebed;
+    out property <color> btn-border: dark ? #333339 : #e4e4e7;
+    out property <color> badge-neutral: dark ? #222226 : #f3f3f4;
+    out property <color> badge-neutral-text: dark ? #d4d4d8 : #3f3f46;
+    out property <color> radio-off: dark ? #52525b : #c4c4cc;
+    out property <color> sidebar-hover: dark ? #1d1d21 : #ececef;
+    out property <color> toast-bg: dark ? #1c1c20 : #f4f4f5;
+    out property <color> toast-text: dark ? #f5f5f5 : #0d0d0d;
 }
 
 // ================= CRISP SF-STYLE MONOCHROME STROKE ICONS =================
 
 component IconHome inherits Rectangle {
-    in property <color> tint: MacTheme.text-secondary;
+    in property <color> tint: StudioTheme.text-secondary;
     width: 15px;
     height: 15px;
     background: transparent;
@@ -100,7 +106,7 @@ component IconHome inherits Rectangle {
 }
 
 component IconSliders inherits Rectangle {
-    in property <color> tint: MacTheme.text-secondary;
+    in property <color> tint: StudioTheme.text-secondary;
     width: 15px;
     height: 15px;
     background: transparent;
@@ -120,7 +126,7 @@ component IconSliders inherits Rectangle {
 }
 
 component IconPulse inherits Rectangle {
-    in property <color> tint: MacTheme.text-secondary;
+    in property <color> tint: StudioTheme.text-secondary;
     width: 15px;
     height: 15px;
     background: transparent;
@@ -140,7 +146,7 @@ component IconPulse inherits Rectangle {
 }
 
 component IconGear inherits Rectangle {
-    in property <color> tint: MacTheme.text-secondary;
+    in property <color> tint: StudioTheme.text-secondary;
     width: 15px;
     height: 15px;
     background: transparent;
@@ -171,7 +177,7 @@ component IconGear inherits Rectangle {
 }
 
 component IconScan inherits Rectangle {
-    in property <color> tint: MacTheme.blue;
+    in property <color> tint: StudioTheme.accent;
     width: 17px;
     height: 17px;
     background: transparent;
@@ -191,7 +197,7 @@ component IconScan inherits Rectangle {
 }
 
 component IconPlus inherits Rectangle {
-    in property <color> tint: MacTheme.blue;
+    in property <color> tint: StudioTheme.accent;
     width: 17px;
     height: 17px;
     background: transparent;
@@ -211,7 +217,7 @@ component IconPlus inherits Rectangle {
 }
 
 component IconChevron inherits Rectangle {
-    in property <color> tint: MacTheme.text-tertiary;
+    in property <color> tint: StudioTheme.text-tertiary;
     in property <bool> expanded: false;
     width: 12px;
     height: 12px;
@@ -244,7 +250,7 @@ component IconChevron inherits Rectangle {
 }
 
 component IconBolt inherits Rectangle {
-    in property <color> tint: MacTheme.blue;
+    in property <color> tint: StudioTheme.accent;
     width: 13px;
     height: 13px;
     background: transparent;
@@ -264,7 +270,7 @@ component IconBolt inherits Rectangle {
 }
 
 component IconGlobe inherits Rectangle {
-    in property <color> tint: MacTheme.blue;
+    in property <color> tint: StudioTheme.accent;
     width: 15px;
     height: 15px;
     background: transparent;
@@ -284,7 +290,7 @@ component IconGlobe inherits Rectangle {
 }
 
 component IconClose inherits Rectangle {
-    in property <color> tint: MacTheme.text-secondary;
+    in property <color> tint: StudioTheme.text-secondary;
     width: 13px;
     height: 13px;
     background: transparent;
@@ -310,7 +316,7 @@ component IconInfoCircle inherits Rectangle {
     width: 26px;
     height: 26px;
     border-radius: 13px;
-    background: ta.has-hover ? MacTheme.blue-soft : transparent;
+    background: ta.has-hover ? StudioTheme.accent-soft : transparent;
 
     ta := TouchArea {
         clicked => { root.clicked(); }
@@ -323,8 +329,8 @@ component IconInfoCircle inherits Rectangle {
         height: 18px;
         border-radius: 9px;
         border-width: 1.35px;
-        border-color: MacTheme.blue;
-        background: root.active ? MacTheme.blue : transparent;
+        border-color: root.active ? StudioTheme.accent : StudioTheme.text-secondary;
+        background: root.active ? StudioTheme.accent : transparent;
 
         Path {
             width: parent.width;
@@ -334,7 +340,7 @@ component IconInfoCircle inherits Rectangle {
             viewbox-width: 24;
             viewbox-height: 24;
             fill: transparent;
-            stroke: root.active ? #ffffff : MacTheme.blue;
+            stroke: root.active ? StudioTheme.accent-fg : StudioTheme.accent;
             stroke-width: 2.2px;
             commands: "M 12 7.2 V 8.8 M 12 11.4 V 17.0";
         }
@@ -347,8 +353,8 @@ component RadioDot inherits Rectangle {
     height: 15px;
     border-radius: 7.5px;
     border-width: 1.5px;
-    border-color: root.selected ? MacTheme.blue : MacTheme.radio-off;
-    background: root.selected ? MacTheme.blue : transparent;
+    border-color: root.selected ? StudioTheme.accent : StudioTheme.radio-off;
+    background: root.selected ? StudioTheme.accent : transparent;
 
     if root.selected: Rectangle {
         x: 4.5px;
@@ -356,7 +362,7 @@ component RadioDot inherits Rectangle {
         width: 6px;
         height: 6px;
         border-radius: 3px;
-        background: #ffffff;
+        background: StudioTheme.accent-fg;
     }
 }
 
@@ -370,7 +376,7 @@ component MacSwitch inherits Rectangle {
     width: 38px;
     height: 21px;
     border-radius: 10.5px;
-    background: root.checked ? MacTheme.green : MacTheme.switch-off;
+    background: root.checked ? StudioTheme.green : StudioTheme.switch-off;
     animate background { duration: 150ms; easing: ease-in-out; }
 
     ta := TouchArea {
@@ -402,10 +408,13 @@ component MacSwitch inherits Rectangle {
 
 component GroupedCard inherits Rectangle {
     vertical-stretch: 0;
-    background: MacTheme.card;
+    background: StudioTheme.card;
     border-radius: 9px;
     border-width: 1px;
-    border-color: MacTheme.border;
+    border-color: StudioTheme.border;
+    drop-shadow-blur: StudioTheme.dark ? 0px : 3px;
+    drop-shadow-offset-y: 1px;
+    drop-shadow-color: StudioTheme.dark ? transparent : #0000000a;
     clip: true;
 }
 
@@ -419,7 +428,7 @@ component Hairline inherits Rectangle {
         y: 0px;
         width: max(0px, parent.width - root.inset-left);
         height: 1px;
-        background: MacTheme.divider;
+        background: StudioTheme.divider;
     }
 }
 
@@ -431,7 +440,7 @@ component SectionHeader inherits HorizontalLayout {
 
     Text {
         text: root.title;
-        color: MacTheme.text-secondary;
+        color: StudioTheme.text-secondary;
         font-size: 11.5px;
         font-weight: 600;
         vertical-alignment: center;
@@ -452,13 +461,13 @@ component MacButton inherits Rectangle {
     min-width: 0px;
     border-radius: root.small ? 6px : 7px;
     border-width: root.primary ? 0px : 1px;
-    border-color: root.danger ? MacTheme.red-border : MacTheme.btn-border;
+    border-color: root.danger ? StudioTheme.red-border : StudioTheme.btn-border;
     opacity: root.enabled ? 1.0 : 0.45;
     background: root.primary
-        ? (ta.pressed ? MacTheme.blue-press : (ta.has-hover ? MacTheme.blue-hover : MacTheme.blue))
+        ? (ta.pressed ? StudioTheme.accent-press : (ta.has-hover ? StudioTheme.accent-hover : StudioTheme.accent))
         : (root.danger
-            ? (ta.has-hover ? MacTheme.red-hover : MacTheme.red-soft)
-            : (ta.pressed ? MacTheme.btn-press : (ta.has-hover ? MacTheme.btn-hover : MacTheme.btn-bg)));
+            ? (ta.has-hover ? StudioTheme.red-hover : StudioTheme.red-soft)
+            : (ta.pressed ? StudioTheme.btn-press : (ta.has-hover ? StudioTheme.btn-hover : StudioTheme.btn-bg)));
 
     ta := TouchArea {
         enabled: root.enabled;
@@ -470,7 +479,7 @@ component MacButton inherits Rectangle {
         padding-right: root.small ? 10px : 12px;
         Text {
             text: root.label;
-            color: root.primary ? #ffffff : (root.danger ? MacTheme.red : MacTheme.text-primary);
+            color: root.primary ? StudioTheme.accent-fg : (root.danger ? StudioTheme.red : StudioTheme.text-primary);
             font-size: root.small ? 11.5px : 12.5px;
             font-weight: root.primary ? 600 : 500;
             horizontal-alignment: center;
@@ -482,8 +491,8 @@ component MacButton inherits Rectangle {
 
 component MiniBadge inherits Rectangle {
     in property <string> label;
-    in property <color> text-color: MacTheme.text-secondary;
-    in property <color> bg-color: MacTheme.badge-neutral;
+    in property <color> text-color: StudioTheme.text-secondary;
+    in property <color> bg-color: StudioTheme.badge-neutral;
 
     height: 18px;
     horizontal-stretch: 0;
@@ -514,9 +523,9 @@ component MacSegmentItem inherits Rectangle {
     min-width: 0px;
     horizontal-stretch: 1;
     border-radius: root.tiny ? 5px : 6px;
-    background: root.active ? MacTheme.segment-active : (ta.has-hover ? MacTheme.card-hover : transparent);
+    background: root.active ? StudioTheme.segment-active : (ta.has-hover ? StudioTheme.card-hover : transparent);
     border-width: root.active ? 1px : 0px;
-    border-color: MacTheme.segment-active-border;
+    border-color: StudioTheme.segment-active-border;
 
     ta := TouchArea {
         clicked => { root.clicked(); }
@@ -524,7 +533,7 @@ component MacSegmentItem inherits Rectangle {
 
     Text {
         text: root.label;
-        color: root.active ? MacTheme.text-primary : MacTheme.text-secondary;
+        color: root.active ? StudioTheme.text-primary : StudioTheme.text-secondary;
         font-size: root.tiny ? 10px : 11.5px;
         font-weight: root.active ? 600 : 500;
         horizontal-alignment: center;
@@ -540,7 +549,7 @@ component ThemeSwitcher inherits Rectangle {
 
     height: root.tiny ? 24px : 28px;
     border-radius: root.tiny ? 6px : 7px;
-    background: MacTheme.segment-track;
+    background: StudioTheme.segment-track;
 
     HorizontalLayout {
         padding: 2px;
@@ -571,7 +580,7 @@ component SettingSwitchRow inherits Rectangle {
     in property <string> subtitle: "";
     in-out property <bool> checked: false;
 
-    background: ta.has-hover ? MacTheme.card-hover : transparent;
+    background: ta.has-hover ? StudioTheme.card-hover : transparent;
 
     ta := TouchArea {
         clicked => { root.checked = !root.checked; }
@@ -593,14 +602,14 @@ component SettingSwitchRow inherits Rectangle {
 
             Text {
                 text: root.title;
-                color: MacTheme.text-primary;
+                color: StudioTheme.text-primary;
                 font-size: 12.5px;
                 font-weight: 500;
                 wrap: word-wrap;
             }
             if root.subtitle != "": Text {
                 text: root.subtitle;
-                color: MacTheme.text-secondary;
+                color: StudioTheme.text-secondary;
                 font-size: 11px;
                 wrap: word-wrap;
             }
@@ -623,7 +632,7 @@ component SidebarNavItem inherits Rectangle {
 
     height: 30px;
     border-radius: 6px;
-    background: root.active ? MacTheme.blue-soft : (ta.has-hover ? MacTheme.sidebar-hover : transparent);
+    background: root.active ? StudioTheme.accent-soft : (ta.has-hover ? StudioTheme.sidebar-hover : transparent);
 
     ta := TouchArea {
         clicked => { root.clicked(); }
@@ -636,15 +645,15 @@ component SidebarNavItem inherits Rectangle {
 
         VerticalLayout {
             alignment: center;
-            if root.icon-kind == 0: IconHome { tint: root.active ? MacTheme.blue : MacTheme.text-secondary; }
-            if root.icon-kind == 1: IconSliders { tint: root.active ? MacTheme.blue : MacTheme.text-secondary; }
-            if root.icon-kind == 2: IconPulse { tint: root.active ? MacTheme.blue : MacTheme.text-secondary; }
-            if root.icon-kind == 3: IconGear { tint: root.active ? MacTheme.blue : MacTheme.text-secondary; }
+            if root.icon-kind == 0: IconHome { tint: root.active ? StudioTheme.sidebar-active-text : StudioTheme.text-secondary; }
+            if root.icon-kind == 1: IconSliders { tint: root.active ? StudioTheme.sidebar-active-text : StudioTheme.text-secondary; }
+            if root.icon-kind == 2: IconPulse { tint: root.active ? StudioTheme.sidebar-active-text : StudioTheme.text-secondary; }
+            if root.icon-kind == 3: IconGear { tint: root.active ? StudioTheme.sidebar-active-text : StudioTheme.text-secondary; }
         }
 
         Text {
             text: root.label;
-            color: root.active ? MacTheme.blue : MacTheme.text-primary;
+            color: root.active ? StudioTheme.sidebar-active-text : StudioTheme.text-primary;
             font-size: 12.5px;
             font-weight: root.active ? 600 : 500;
             vertical-alignment: center;
@@ -676,15 +685,15 @@ component MobileTabItem inherits Rectangle {
 
         HorizontalLayout {
             alignment: center;
-            if root.icon-kind == 0: IconHome { width: 18px; height: 18px; tint: root.active ? MacTheme.blue : MacTheme.text-secondary; }
-            if root.icon-kind == 1: IconSliders { width: 18px; height: 18px; tint: root.active ? MacTheme.blue : MacTheme.text-secondary; }
-            if root.icon-kind == 2: IconPulse { width: 18px; height: 18px; tint: root.active ? MacTheme.blue : MacTheme.text-secondary; }
-            if root.icon-kind == 3: IconGear { width: 18px; height: 18px; tint: root.active ? MacTheme.blue : MacTheme.text-secondary; }
+            if root.icon-kind == 0: IconHome { width: 18px; height: 18px; tint: root.active ? StudioTheme.accent : StudioTheme.text-secondary; }
+            if root.icon-kind == 1: IconSliders { width: 18px; height: 18px; tint: root.active ? StudioTheme.accent : StudioTheme.text-secondary; }
+            if root.icon-kind == 2: IconPulse { width: 18px; height: 18px; tint: root.active ? StudioTheme.accent : StudioTheme.text-secondary; }
+            if root.icon-kind == 3: IconGear { width: 18px; height: 18px; tint: root.active ? StudioTheme.accent : StudioTheme.text-secondary; }
         }
 
         Text {
             text: root.label;
-            color: root.active ? MacTheme.blue : MacTheme.text-secondary;
+            color: root.active ? StudioTheme.accent : StudioTheme.text-secondary;
             font-size: 10px;
             font-weight: root.active ? 600 : 500;
             horizontal-alignment: center;
@@ -697,7 +706,7 @@ component StatTile inherits GroupedCard {
     in property <string> label;
     in property <string> value;
     in property <string> sub: "";
-    in property <color> value-color: MacTheme.text-primary;
+    in property <color> value-color: StudioTheme.text-primary;
 
     min-width: 0px;
     horizontal-stretch: 1;
@@ -710,7 +719,7 @@ component StatTile inherits GroupedCard {
         spacing: 2px;
         Text {
             text: root.label;
-            color: MacTheme.text-secondary;
+            color: StudioTheme.text-secondary;
             font-size: 10.5px;
             font-weight: 600;
             overflow: elide;
@@ -724,7 +733,7 @@ component StatTile inherits GroupedCard {
         }
         if root.sub != "": Text {
             text: root.sub;
-            color: MacTheme.text-tertiary;
+            color: StudioTheme.text-tertiary;
             font-size: 10px;
             overflow: elide;
         }
@@ -740,11 +749,11 @@ export component MainWindow inherits Window {
     preferred-height: 540px;
     min-width: 360px;
     min-height: 460px;
-    background: MacTheme.canvas;
+    background: StudioTheme.canvas;
 
     // Theme mode: 0=跟随系统, 1=浅色, 2=深色
-    in-out property <int> theme-mode <=> MacTheme.mode;
-    out property <bool> is-dark: MacTheme.dark;
+    in-out property <int> theme-mode <=> StudioTheme.mode;
+    out property <bool> is-dark: StudioTheme.dark;
 
     changed theme-mode => {
         if root.theme-mode == 1 {
@@ -764,6 +773,7 @@ export component MainWindow inherits Window {
     // Home / UI interactive state
     in-out property <bool> show-add-drawer: false;
     in-out property <int> add-drawer-mode: 0; // 0=批量导入/链接, 1=手动添加
+    in-out property <string> editing-node-id: "";
     in-out property <string> selected-detail-id: "";
     in-out property <bool> testing-all-nodes: false;
     in-out property <string> batch-test-status: "";
@@ -790,7 +800,7 @@ export component MainWindow inherits Window {
     in-out property <string> stat-uptime: "0s";
     in-out property <string> rule-summary: "大陆域名: 0 | IP: 0/0 | GFWList: 0 | 广告: 0";
     in-out property <string> naive-version: "检测中...";
-    in-out property <string> app-version: "v1.0.5";
+    in-out property <string> app-version: "v1.0.6";
     in-out property <string> probe-cn: "未测";
     in-out property <string> probe-tcp: "未测";
     in-out property <string> probe-uot: "未测";
@@ -829,6 +839,7 @@ export component MainWindow inherits Window {
     in-out property <bool> opt-adblock-dns: true;
     in-out property <bool> opt-allow-lan: false;
     in-out property <bool> opt-close-to-tray: true;
+    in-out property <bool> opt-show-tray-speed: true;
     in-out property <string> opt-mixed-port: "1088";
     in-out property <string> opt-cn-dns: "223.5.5.5:53 119.29.29.29:53";
     in-out property <string> opt-remote-dns: "1.1.1.1:53 8.8.8.8:53";
@@ -885,6 +896,8 @@ export component MainWindow inherits Window {
     callback test-all-nodes();
 
     callback add-manual-node();
+    callback edit-node(string);
+    callback cancel-edit-node();
     callback import-nodes-batch();
     callback scan-qr-android();
     callback select-primary-node(string);
@@ -894,6 +907,7 @@ export component MainWindow inherits Window {
     callback delete-node(string);
 
     callback save-settings();
+    callback toggle-tray-speed(bool);
     callback pick-android-apps();
     callback export-backup();
     callback import-backup();
@@ -951,19 +965,19 @@ export component MainWindow inherits Window {
     }
 
     pure function latency-color(level: int) -> color {
-        if level == 1 { return MacTheme.blue; }
-        if level == 2 { return MacTheme.green; }
-        if level == 3 { return MacTheme.amber; }
-        if level == 4 { return MacTheme.red; }
-        return MacTheme.text-secondary;
+        if level == 1 { return StudioTheme.text-primary; }
+        if level == 2 { return StudioTheme.green; }
+        if level == 3 { return StudioTheme.amber; }
+        if level == 4 { return StudioTheme.red; }
+        return StudioTheme.text-secondary;
     }
 
     pure function latency-bg(level: int) -> color {
-        if level == 1 { return MacTheme.blue-soft; }
-        if level == 2 { return MacTheme.green-soft; }
-        if level == 3 { return MacTheme.amber-soft; }
-        if level == 4 { return MacTheme.red-soft; }
-        return MacTheme.badge-neutral;
+        if level == 1 { return StudioTheme.accent-soft; }
+        if level == 2 { return StudioTheme.green-soft; }
+        if level == 3 { return StudioTheme.amber-soft; }
+        if level == 4 { return StudioTheme.red-soft; }
+        return StudioTheme.badge-neutral;
     }
 
     pure function tab-title(tab: int) -> string {
@@ -982,7 +996,7 @@ export component MainWindow inherits Window {
         // ================= MOBILE TOP NAV BAR (42px) =================
         if root.compact: Rectangle {
             height: 42px;
-            background: MacTheme.toolbar;
+            background: StudioTheme.toolbar;
 
             HorizontalLayout {
                 padding-left: 8px;
@@ -995,29 +1009,35 @@ export component MainWindow inherits Window {
                         width: 30px;
                         height: 30px;
                         border-radius: 7px;
-                        background: scan-ta.has-hover ? MacTheme.card-hover : transparent;
+                        background: scan-ta.has-hover ? StudioTheme.card-hover : transparent;
                         scan-ta := TouchArea {
                             clicked => {
                                 if root.is-android {
                                     root.scan-qr-android();
                                 } else {
                                     root.active-tab = 0;
-                                    root.add-drawer-mode = 0;
-                                    root.show-add-drawer = !root.show-add-drawer;
+                                    if root.editing-node-id != "" {
+                                        root.cancel-edit-node();
+                                        root.add-drawer-mode = 0;
+                                        root.show-add-drawer = true;
+                                    } else {
+                                        root.add-drawer-mode = 0;
+                                        root.show-add-drawer = !root.show-add-drawer;
+                                    }
                                 }
                             }
                         }
                         IconScan {
                             x: 6.5px;
                             y: 6.5px;
-                            tint: MacTheme.blue;
+                            tint: StudioTheme.accent;
                         }
                     }
                 }
 
                 Text {
                     text: root.tab-title(root.active-tab);
-                    color: MacTheme.text-primary;
+                    color: StudioTheme.text-primary;
                     font-size: 14px;
                     font-weight: 700;
                     horizontal-alignment: center;
@@ -1032,17 +1052,25 @@ export component MainWindow inherits Window {
                         width: 30px;
                         height: 30px;
                         border-radius: 7px;
-                        background: plus-ta.has-hover ? MacTheme.card-hover : transparent;
+                        background: plus-ta.has-hover ? StudioTheme.card-hover : transparent;
                         plus-ta := TouchArea {
                             clicked => {
                                 root.active-tab = 0;
-                                root.show-add-drawer = !root.show-add-drawer;
+                                if root.show-add-drawer {
+                                    if root.editing-node-id != "" {
+                                        root.cancel-edit-node();
+                                    } else {
+                                        root.show-add-drawer = false;
+                                    }
+                                } else {
+                                    root.show-add-drawer = true;
+                                }
                             }
                         }
                         IconPlus {
                             x: 6.5px;
                             y: 6.5px;
-                            tint: MacTheme.blue;
+                            tint: StudioTheme.accent;
                         }
                     }
                 }
@@ -1052,7 +1080,7 @@ export component MainWindow inherits Window {
                 y: parent.height - 1px;
                 width: parent.width;
                 height: 1px;
-                background: MacTheme.border;
+                background: StudioTheme.border;
             }
         }
 
@@ -1064,7 +1092,7 @@ export component MainWindow inherits Window {
             // ================= SLIM DESKTOP SIDEBAR (160px) =================
             if !root.compact: Rectangle {
                 width: 160px;
-                background: MacTheme.sidebar;
+                background: StudioTheme.sidebar;
 
                 VerticalLayout {
                     padding-left: 10px;
@@ -1095,7 +1123,7 @@ export component MainWindow inherits Window {
                             spacing: 1px;
                             Text {
                                 text: "NaiveProxy UoT";
-                                color: MacTheme.text-primary;
+                                color: StudioTheme.text-primary;
                                 font-size: 11.5px;
                                 font-weight: 700;
                                 overflow: elide;
@@ -1108,12 +1136,12 @@ export component MainWindow inherits Window {
                                         width: 5.5px;
                                         height: 5.5px;
                                         border-radius: 2.75px;
-                                        background: root.proxy-running ? MacTheme.green : MacTheme.text-tertiary;
+                                        background: root.proxy-running ? StudioTheme.green : StudioTheme.text-tertiary;
                                     }
                                 }
                                 Text {
                                     text: root.proxy-running ? "已连接" : "未连接";
-                                    color: root.proxy-running ? MacTheme.green : MacTheme.text-secondary;
+                                    color: root.proxy-running ? StudioTheme.green : StudioTheme.text-secondary;
                                     font-size: 10.5px;
                                     font-weight: 500;
                                     vertical-alignment: center;
@@ -1157,7 +1185,7 @@ export component MainWindow inherits Window {
                     // Ultra-compact Sidebar Footer
                     Rectangle {
                         height: 1px;
-                        background: MacTheme.divider;
+                        background: StudioTheme.divider;
                     }
                     VerticalLayout {
                         padding-top: 8px;
@@ -1174,7 +1202,7 @@ export component MainWindow inherits Window {
 
                         Text {
                             text: root.app-version + " · " + root.naive-version;
-                            color: MacTheme.text-tertiary;
+                            color: StudioTheme.text-tertiary;
                             font-size: 9.5px;
                             font-weight: 500;
                             horizontal-alignment: center;
@@ -1187,7 +1215,7 @@ export component MainWindow inherits Window {
                     x: parent.width - 1px;
                     width: 1px;
                     height: parent.height;
-                    background: MacTheme.border;
+                    background: StudioTheme.border;
                 }
             }
 
@@ -1199,7 +1227,7 @@ export component MainWindow inherits Window {
                 // Sleek 40px Desktop Unified Toolbar
                 if !root.compact: Rectangle {
                     height: 40px;
-                    background: MacTheme.toolbar;
+                    background: StudioTheme.toolbar;
 
                     HorizontalLayout {
                         padding-left: 14px;
@@ -1208,7 +1236,7 @@ export component MainWindow inherits Window {
 
                         Text {
                             text: root.active-tab == 0 ? "首页" : root.tab-title(root.active-tab);
-                            color: MacTheme.text-primary;
+                            color: StudioTheme.text-primary;
                             font-size: 13.5px;
                             font-weight: 700;
                             vertical-alignment: center;
@@ -1219,8 +1247,8 @@ export component MainWindow inherits Window {
                             horizontal-stretch: 0;
                             MiniBadge {
                                 label: root.proxy-mode;
-                                text-color: MacTheme.text-secondary;
-                                bg-color: MacTheme.badge-neutral;
+                                text-color: StudioTheme.text-secondary;
+                                bg-color: StudioTheme.badge-neutral;
                             }
                         }
                         Rectangle {
@@ -1249,7 +1277,15 @@ export component MainWindow inherits Window {
                                 small: true;
                                 clicked => {
                                     root.active-tab = 0;
-                                    root.show-add-drawer = !root.show-add-drawer;
+                                    if root.show-add-drawer {
+                                        if root.editing-node-id != "" {
+                                            root.cancel-edit-node();
+                                        } else {
+                                            root.show-add-drawer = false;
+                                        }
+                                    } else {
+                                        root.show-add-drawer = true;
+                                    }
                                 }
                             }
                         }
@@ -1259,7 +1295,7 @@ export component MainWindow inherits Window {
                         y: parent.height - 1px;
                         width: parent.width;
                         height: 1px;
-                        background: MacTheme.border;
+                        background: StudioTheme.border;
                     }
                 }
 
@@ -1279,10 +1315,10 @@ export component MainWindow inherits Window {
 
                         // Dismissible Toast Banner
                         if root.toast-message != "": Rectangle {
-                            background: MacTheme.blue-soft;
+                            background: StudioTheme.toast-bg;
                             border-radius: 8px;
                             border-width: 1px;
-                            border-color: MacTheme.blue-border;
+                            border-color: StudioTheme.accent-border;
 
                             HorizontalLayout {
                                 padding-left: 10px;
@@ -1293,7 +1329,7 @@ export component MainWindow inherits Window {
 
                                 Text {
                                     text: root.toast-message;
-                                    color: MacTheme.toast-text;
+                                    color: StudioTheme.toast-text;
                                     font-size: 11.5px;
                                     font-weight: 500;
                                     wrap: word-wrap;
@@ -1304,14 +1340,14 @@ export component MainWindow inherits Window {
                                     width: 22px;
                                     height: 22px;
                                     border-radius: 5px;
-                                    background: toast-ta.has-hover ? MacTheme.card-hover : transparent;
+                                    background: toast-ta.has-hover ? StudioTheme.card-hover : transparent;
                                     toast-ta := TouchArea {
                                         clicked => { root.toast-message = ""; }
                                     }
                                     IconClose {
                                         x: 4.5px;
                                         y: 4.5px;
-                                        tint: MacTheme.blue;
+                                        tint: StudioTheme.text-secondary;
                                     }
                                 }
                             }
@@ -1326,6 +1362,7 @@ export component MainWindow inherits Window {
 
                             // 1. Crisp Hero Master Card
                             GroupedCard {
+                                border-color: root.proxy-running ? StudioTheme.green-border : StudioTheme.border;
                                 HorizontalLayout {
                                     padding-left: 12px;
                                     padding-right: 12px;
@@ -1339,7 +1376,7 @@ export component MainWindow inherits Window {
                                             width: 22px;
                                             height: 22px;
                                             border-radius: 11px;
-                                            background: root.proxy-running ? MacTheme.green-soft : MacTheme.badge-neutral;
+                                            background: root.proxy-running ? StudioTheme.green-soft : StudioTheme.badge-neutral;
 
                                             Rectangle {
                                                 x: 6.5px;
@@ -1347,7 +1384,7 @@ export component MainWindow inherits Window {
                                                 width: 9px;
                                                 height: 9px;
                                                 border-radius: 4.5px;
-                                                background: root.proxy-running ? MacTheme.green : MacTheme.text-tertiary;
+                                                background: root.proxy-running ? StudioTheme.green : StudioTheme.text-tertiary;
                                             }
                                         }
                                     }
@@ -1361,7 +1398,7 @@ export component MainWindow inherits Window {
                                             spacing: 7px;
                                             Text {
                                                 text: root.proxy-running ? "已连接" : "未连接";
-                                                color: MacTheme.text-primary;
+                                                color: StudioTheme.text-primary;
                                                 font-size: 14px;
                                                 font-weight: 700;
                                                 vertical-alignment: center;
@@ -1369,7 +1406,7 @@ export component MainWindow inherits Window {
                                             }
                                             Text {
                                                 text: root.active-node-label;
-                                                color: MacTheme.text-secondary;
+                                                color: StudioTheme.text-secondary;
                                                 font-size: 12.5px;
                                                 font-weight: 500;
                                                 vertical-alignment: center;
@@ -1382,15 +1419,15 @@ export component MainWindow inherits Window {
                                                 horizontal-stretch: 0;
                                                 MiniBadge {
                                                     label: "备用接管";
-                                                    text-color: MacTheme.amber;
-                                                    bg-color: MacTheme.amber-soft;
+                                                    text-color: StudioTheme.amber;
+                                                    bg-color: StudioTheme.amber-soft;
                                                 }
                                             }
                                         }
 
                                         Text {
                                             text: root.traffic-summary;
-                                            color: MacTheme.text-tertiary;
+                                            color: StudioTheme.text-tertiary;
                                             font-size: 11px;
                                             font-weight: 500;
                                             overflow: elide;
@@ -1419,11 +1456,11 @@ export component MainWindow inherits Window {
 
                                     VerticalLayout {
                                         alignment: center;
-                                        IconGlobe { tint: MacTheme.blue; }
+                                        IconGlobe { tint: StudioTheme.accent; }
                                     }
                                     Text {
                                         text: "全局路由";
-                                        color: MacTheme.text-primary;
+                                        color: StudioTheme.text-primary;
                                         font-size: 12.5px;
                                         font-weight: 500;
                                         vertical-alignment: center;
@@ -1448,7 +1485,7 @@ export component MainWindow inherits Window {
 
                             // 3. QR Code Share Modal Card (inline when active)
                             if root.qr-visible: GroupedCard {
-                                border-color: MacTheme.blue-border;
+                                border-color: StudioTheme.accent-border;
                                 VerticalLayout {
                                     padding: 12px;
                                     spacing: 10px;
@@ -1457,7 +1494,7 @@ export component MainWindow inherits Window {
                                         spacing: 8px;
                                         Text {
                                             text: "节点二维码 · " + root.qr-title;
-                                            color: MacTheme.text-primary;
+                                            color: StudioTheme.text-primary;
                                             font-size: 12.5px;
                                             font-weight: 600;
                                             horizontal-stretch: 1;
@@ -1478,7 +1515,7 @@ export component MainWindow inherits Window {
                                             height: 184px;
                                             border-radius: 9px;
                                             border-width: 1px;
-                                            border-color: MacTheme.border;
+                                            border-color: StudioTheme.border;
                                             background: #ffffff;
                                             Image {
                                                 x: 9px;
@@ -1498,9 +1535,9 @@ export component MainWindow inherits Window {
                                 }
                             }
 
-                            // 4. Collapsible + 添加 / 批量导入节点 Drawer
+                            // 4. Collapsible + 添加 / 编辑 / 批量导入节点 Drawer
                             if root.show-add-drawer: GroupedCard {
-                                border-color: MacTheme.blue-border;
+                                border-color: StudioTheme.accent-border;
                                 VerticalLayout {
                                     padding: 12px;
                                     spacing: 9px;
@@ -1508,8 +1545,8 @@ export component MainWindow inherits Window {
                                     HorizontalLayout {
                                         spacing: 8px;
                                         Text {
-                                            text: "添加 / 导入节点";
-                                            color: MacTheme.text-primary;
+                                            text: root.editing-node-id != "" ? "编辑节点" : "添加 / 导入节点";
+                                            color: StudioTheme.text-primary;
                                             font-size: 12.5px;
                                             font-weight: 600;
                                             horizontal-stretch: 1;
@@ -1519,22 +1556,28 @@ export component MainWindow inherits Window {
                                             width: 24px;
                                             height: 24px;
                                             border-radius: 5px;
-                                            background: close-drawer-ta.has-hover ? MacTheme.card-hover : transparent;
+                                            background: close-drawer-ta.has-hover ? StudioTheme.card-hover : transparent;
                                             close-drawer-ta := TouchArea {
-                                                clicked => { root.show-add-drawer = false; }
+                                                clicked => {
+                                                    if root.editing-node-id != "" {
+                                                        root.cancel-edit-node();
+                                                    } else {
+                                                        root.show-add-drawer = false;
+                                                    }
+                                                }
                                             }
                                             IconClose {
                                                 x: 5.5px;
                                                 y: 5.5px;
-                                                tint: MacTheme.text-secondary;
+                                                tint: StudioTheme.text-secondary;
                                             }
                                         }
                                     }
 
-                                    Rectangle {
+                                    if root.editing-node-id == "": Rectangle {
                                         height: 28px;
                                         border-radius: 7px;
-                                        background: MacTheme.segment-track;
+                                        background: StudioTheme.segment-track;
                                         HorizontalLayout {
                                             padding: 2px;
                                             spacing: 2px;
@@ -1552,11 +1595,11 @@ export component MainWindow inherits Window {
                                     }
 
                                     // Batch Import Panel
-                                    if root.add-drawer-mode == 0: VerticalLayout {
+                                    if root.editing-node-id == "" && root.add-drawer-mode == 0: VerticalLayout {
                                         spacing: 8px;
                                         Text {
                                             text: "支持多行 naive+https:// / naive+quic:// 链接或 forwardproxy JSON";
-                                            color: MacTheme.text-secondary;
+                                            color: StudioTheme.text-secondary;
                                             font-size: 11px;
                                             wrap: word-wrap;
                                         }
@@ -1583,8 +1626,8 @@ export component MainWindow inherits Window {
                                         }
                                     }
 
-                                    // Manual Add Panel (with side-by-side Protocol & UDP/UoT ComboBoxes)
-                                    if root.add-drawer-mode == 1: VerticalLayout {
+                                    // Manual Add / Edit Panel (with side-by-side Protocol & UDP/UoT ComboBoxes)
+                                    if root.editing-node-id != "" || root.add-drawer-mode == 1: VerticalLayout {
                                         spacing: 8px;
 
                                         HorizontalLayout {
@@ -1635,7 +1678,7 @@ export component MainWindow inherits Window {
                                                 spacing: 6px;
                                                 Text {
                                                     text: "协议";
-                                                    color: MacTheme.text-secondary;
+                                                    color: StudioTheme.text-secondary;
                                                     font-size: 11.5px;
                                                     vertical-alignment: center;
                                                     horizontal-stretch: 0;
@@ -1658,7 +1701,7 @@ export component MainWindow inherits Window {
                                                 spacing: 6px;
                                                 Text {
                                                     text: "UDP";
-                                                    color: MacTheme.text-secondary;
+                                                    color: StudioTheme.text-secondary;
                                                     font-size: 11.5px;
                                                     vertical-alignment: center;
                                                     horizontal-stretch: 0;
@@ -1682,7 +1725,7 @@ export component MainWindow inherits Window {
                                             alignment: space-between;
                                             Text {
                                                 text: "启用流量 Padding 抗长度分析";
-                                                color: MacTheme.text-primary;
+                                                color: StudioTheme.text-primary;
                                                 font-size: 12px;
                                                 vertical-alignment: center;
                                                 horizontal-stretch: 1;
@@ -1694,10 +1737,26 @@ export component MainWindow inherits Window {
                                                     checked <=> root.form-padding;
                                                 }
                                             }
+                                        }
+
+                                        HorizontalLayout {
+                                            spacing: 8px;
+                                            if !root.compact: Rectangle {
+                                                horizontal-stretch: 1;
+                                                min-width: 0px;
+                                                background: transparent;
+                                            }
+                                            if root.editing-node-id != "": MacButton {
+                                                label: "取消";
+                                                small: true;
+                                                horizontal-stretch: root.compact ? 1 : 0;
+                                                clicked => { root.cancel-edit-node(); }
+                                            }
                                             MacButton {
-                                                label: "保存节点";
+                                                label: root.editing-node-id != "" ? "保存修改" : "保存节点";
                                                 primary: true;
                                                 small: true;
+                                                horizontal-stretch: root.compact ? 1 : 0;
                                                 clicked => { root.add-manual-node(); }
                                             }
                                         }
@@ -1713,7 +1772,7 @@ export component MainWindow inherits Window {
 
                                 Text {
                                     text: "本地节点 (" + root.nodes.length + ")";
-                                    color: MacTheme.text-secondary;
+                                    color: StudioTheme.text-secondary;
                                     font-size: 11.5px;
                                     font-weight: 600;
                                     vertical-alignment: center;
@@ -1722,7 +1781,7 @@ export component MainWindow inherits Window {
 
                                 if !root.compact && root.batch-test-status != "": Text {
                                     text: root.batch-test-status;
-                                    color: root.testing-all-nodes ? MacTheme.blue : MacTheme.text-tertiary;
+                                    color: root.testing-all-nodes ? StudioTheme.text-primary : StudioTheme.text-tertiary;
                                     font-size: 11px;
                                     font-weight: 500;
                                     vertical-alignment: center;
@@ -1734,7 +1793,7 @@ export component MainWindow inherits Window {
                                     height: 22px;
                                     horizontal-stretch: 0;
                                     border-radius: 5px;
-                                    background: mob-test-ta.has-hover ? MacTheme.blue-soft : transparent;
+                                    background: mob-test-ta.has-hover ? StudioTheme.accent-soft : transparent;
                                     mob-test-ta := TouchArea {
                                         enabled: !root.testing-all-nodes;
                                         clicked => { root.test-all-nodes(); }
@@ -1745,11 +1804,11 @@ export component MainWindow inherits Window {
                                         spacing: 4px;
                                         VerticalLayout {
                                             alignment: center;
-                                            IconBolt { tint: MacTheme.blue; }
+                                            IconBolt { tint: StudioTheme.accent; }
                                         }
                                         Text {
                                             text: root.testing-all-nodes ? "测速中..." : "测速";
-                                            color: MacTheme.blue;
+                                            color: StudioTheme.accent;
                                             font-size: 11.5px;
                                             font-weight: 500;
                                             vertical-alignment: center;
@@ -1767,14 +1826,14 @@ export component MainWindow inherits Window {
                                         alignment: center;
                                         Text {
                                             text: "暂无可用节点";
-                                            color: MacTheme.text-primary;
+                                            color: StudioTheme.text-primary;
                                             font-size: 13px;
                                             font-weight: 600;
                                             horizontal-alignment: center;
                                         }
                                         Text {
                                             text: "点击右上角「+ 添加」导入链接、扫码或手动填写节点";
-                                            color: MacTheme.text-secondary;
+                                            color: StudioTheme.text-secondary;
                                             font-size: 11.5px;
                                             wrap: word-wrap;
                                             horizontal-alignment: center;
@@ -1795,8 +1854,8 @@ export component MainWindow inherits Window {
 
                                         Rectangle {
                                             background: node.is-active
-                                                ? MacTheme.blue-row
-                                                : (node-ta.has-hover ? MacTheme.card-hover : transparent);
+                                                ? StudioTheme.accent-row
+                                                : (node-ta.has-hover ? StudioTheme.card-hover : transparent);
 
                                             HorizontalLayout {
                                                 padding-left: 12px;
@@ -1830,7 +1889,7 @@ export component MainWindow inherits Window {
 
                                                             Text {
                                                                 text: node.remark;
-                                                                color: MacTheme.text-primary;
+                                                                color: StudioTheme.text-primary;
                                                                 font-size: 12.5px;
                                                                 font-weight: 600;
                                                                 overflow: elide;
@@ -1840,7 +1899,7 @@ export component MainWindow inherits Window {
                                                                 spacing: 5px;
                                                                 Text {
                                                                     text: node.endpoint;
-                                                                    color: MacTheme.text-secondary;
+                                                                    color: StudioTheme.text-secondary;
                                                                     font-size: 11px;
                                                                     vertical-alignment: center;
                                                                     min-width: 0px;
@@ -1849,18 +1908,18 @@ export component MainWindow inherits Window {
                                                                 }
                                                                 MiniBadge {
                                                                     label: node.protocol;
-                                                                    text-color: MacTheme.text-secondary;
-                                                                    bg-color: MacTheme.badge-neutral;
+                                                                    text-color: StudioTheme.badge-neutral-text;
+                                                                    bg-color: StudioTheme.badge-neutral;
                                                                 }
                                                                 MiniBadge {
                                                                     label: node.uot;
-                                                                    text-color: MacTheme.blue;
-                                                                    bg-color: MacTheme.blue-soft;
+                                                                    text-color: StudioTheme.badge-neutral-text;
+                                                                    bg-color: StudioTheme.badge-neutral;
                                                                 }
                                                                 if node.is-backup: MiniBadge {
                                                                     label: "备用";
-                                                                    text-color: MacTheme.amber;
-                                                                    bg-color: MacTheme.amber-soft;
+                                                                    text-color: StudioTheme.amber;
+                                                                    bg-color: StudioTheme.amber-soft;
                                                                 }
                                                                 Rectangle {
                                                                     horizontal-stretch: 1;
@@ -1901,10 +1960,10 @@ export component MainWindow inherits Window {
 
                                         // Inline expanded single-node action bar
                                         if root.selected-detail-id == node.id: Rectangle {
-                                            background: MacTheme.card-inset;
+                                            background: StudioTheme.card-inset;
                                             VerticalLayout {
-                                                Rectangle { height: 1px; background: MacTheme.divider; }
-                                                HorizontalLayout {
+                                                Rectangle { height: 1px; background: StudioTheme.divider; }
+                                                if !root.compact: HorizontalLayout {
                                                     padding-left: 10px;
                                                     padding-right: 10px;
                                                     padding-top: 6px;
@@ -1916,6 +1975,12 @@ export component MainWindow inherits Window {
                                                         small: true;
                                                         horizontal-stretch: 1;
                                                         clicked => { root.test-node(node.id); }
+                                                    }
+                                                    MacButton {
+                                                        label: "编辑";
+                                                        small: true;
+                                                        horizontal-stretch: 1;
+                                                        clicked => { root.edit-node(node.id); }
                                                     }
                                                     MacButton {
                                                         label: node.is-backup ? "已设备用" : "设为备用";
@@ -1937,6 +2002,54 @@ export component MainWindow inherits Window {
                                                         clicked => {
                                                             root.selected-detail-id = "";
                                                             root.delete-node(node.id);
+                                                        }
+                                                    }
+                                                }
+                                                if root.compact: VerticalLayout {
+                                                    padding-left: 10px;
+                                                    padding-right: 10px;
+                                                    padding-top: 6px;
+                                                    padding-bottom: 6px;
+                                                    spacing: 6px;
+
+                                                    HorizontalLayout {
+                                                        spacing: 6px;
+                                                        MacButton {
+                                                            label: "编辑";
+                                                            small: true;
+                                                            horizontal-stretch: 1;
+                                                            clicked => { root.edit-node(node.id); }
+                                                        }
+                                                        MacButton {
+                                                            label: "测速";
+                                                            small: true;
+                                                            horizontal-stretch: 1;
+                                                            clicked => { root.test-node(node.id); }
+                                                        }
+                                                        MacButton {
+                                                            label: node.is-backup ? "已设备用" : "设为备用";
+                                                            small: true;
+                                                            horizontal-stretch: 1;
+                                                            clicked => { root.select-backup-node(node.id); }
+                                                        }
+                                                    }
+                                                    HorizontalLayout {
+                                                        spacing: 6px;
+                                                        MacButton {
+                                                            label: "二维码";
+                                                            small: true;
+                                                            horizontal-stretch: 1;
+                                                            clicked => { root.show-node-qr(node.id); }
+                                                        }
+                                                        MacButton {
+                                                            label: "删除";
+                                                            small: true;
+                                                            danger: true;
+                                                            horizontal-stretch: 1;
+                                                            clicked => {
+                                                                root.selected-detail-id = "";
+                                                                root.delete-node(node.id);
+                                                            }
                                                         }
                                                     }
                                                 }
@@ -1971,13 +2084,13 @@ export component MainWindow inherits Window {
                                             alignment: center;
                                             Text {
                                                 text: "当前路由模式";
-                                                color: MacTheme.text-primary;
+                                                color: StudioTheme.text-primary;
                                                 font-size: 12.5px;
                                                 font-weight: 600;
                                             }
                                             Text {
                                                 text: root.routing-mode-desc(root.routing-mode);
-                                                color: MacTheme.text-secondary;
+                                                color: StudioTheme.text-secondary;
                                                 font-size: 11px;
                                                 wrap: word-wrap;
                                             }
@@ -2008,10 +2121,10 @@ export component MainWindow inherits Window {
                                         }
                                     }
 
-                                    Rectangle { height: 1px; background: MacTheme.divider; }
+                                    Rectangle { height: 1px; background: StudioTheme.divider; }
 
                                     Rectangle {
-                                        background: MacTheme.card-inset;
+                                        background: StudioTheme.card-inset;
                                         HorizontalLayout {
                                             padding-left: 12px;
                                             padding-right: 12px;
@@ -2020,7 +2133,7 @@ export component MainWindow inherits Window {
                                             spacing: 8px;
                                             Text {
                                                 text: root.rule-summary;
-                                                color: MacTheme.text-secondary;
+                                                color: StudioTheme.text-secondary;
                                                 font-size: 11px;
                                                 wrap: word-wrap;
                                                 horizontal-stretch: 1;
@@ -2043,7 +2156,7 @@ export component MainWindow inherits Window {
                                 spacing: 8px;
                                 Text {
                                     text: "远程规则库 (热重载不断网)";
-                                    color: MacTheme.text-secondary;
+                                    color: StudioTheme.text-secondary;
                                     font-size: 11.5px;
                                     font-weight: 600;
                                     vertical-alignment: center;
@@ -2073,7 +2186,7 @@ export component MainWindow inherits Window {
 
                                             Text {
                                                 text: r.label;
-                                                color: MacTheme.text-primary;
+                                                color: StudioTheme.text-primary;
                                                 font-size: 12px;
                                                 font-weight: 500;
                                                 vertical-alignment: center;
@@ -2083,7 +2196,7 @@ export component MainWindow inherits Window {
                                             }
                                             Text {
                                                 text: r.entries + " 条 · " + r.updated-at;
-                                                color: MacTheme.text-tertiary;
+                                                color: StudioTheme.text-tertiary;
                                                 font-size: 10.5px;
                                                 vertical-alignment: center;
                                                 horizontal-stretch: 0;
@@ -2123,14 +2236,14 @@ export component MainWindow inherits Window {
                                                 spacing: 1px;
                                                 Text {
                                                     text: r.label;
-                                                    color: MacTheme.text-primary;
+                                                    color: StudioTheme.text-primary;
                                                     font-size: 12.5px;
                                                     font-weight: 500;
                                                     wrap: word-wrap;
                                                 }
                                                 Text {
                                                     text: "条目: " + r.entries + " · 更新: " + r.updated-at;
-                                                    color: MacTheme.text-secondary;
+                                                    color: StudioTheme.text-secondary;
                                                     font-size: 10.5px;
                                                     wrap: word-wrap;
                                                 }
@@ -2168,7 +2281,7 @@ export component MainWindow inherits Window {
 
                                         Text {
                                             text: "自定义规则";
-                                            color: MacTheme.text-primary;
+                                            color: StudioTheme.text-primary;
                                             font-size: 12.5px;
                                             font-weight: 600;
                                             vertical-alignment: center;
@@ -2215,7 +2328,7 @@ export component MainWindow inherits Window {
 
                                     // Collapsible Remote Custom Subscription URLs Disclosure Row
                                     Rectangle {
-                                        background: remote-url-ta.has-hover ? MacTheme.card-hover : transparent;
+                                        background: remote-url-ta.has-hover ? StudioTheme.card-hover : transparent;
                                         remote-url-ta := TouchArea {
                                             clicked => { root.remote-urls-open = !root.remote-urls-open; }
                                         }
@@ -2228,7 +2341,7 @@ export component MainWindow inherits Window {
 
                                             Text {
                                                 text: "远程自定义订阅 URL";
-                                                color: MacTheme.text-primary;
+                                                color: StudioTheme.text-primary;
                                                 font-size: 12px;
                                                 font-weight: 500;
                                                 vertical-alignment: center;
@@ -2238,7 +2351,7 @@ export component MainWindow inherits Window {
                                             Text {
                                                 text: (root.remote-whitelist-url != "" || root.remote-blacklist-url != "" || root.remote-blocklist-url != "")
                                                     ? "已配置" : "可选";
-                                                color: MacTheme.text-tertiary;
+                                                color: StudioTheme.text-tertiary;
                                                 font-size: 11px;
                                                 vertical-alignment: center;
                                                 horizontal-stretch: 0;
@@ -2246,7 +2359,7 @@ export component MainWindow inherits Window {
                                             VerticalLayout {
                                                 alignment: center;
                                                 IconChevron {
-                                                    tint: MacTheme.text-tertiary;
+                                                    tint: StudioTheme.text-tertiary;
                                                     expanded: root.remote-urls-open;
                                                 }
                                             }
@@ -2254,9 +2367,9 @@ export component MainWindow inherits Window {
                                     }
 
                                     if root.remote-urls-open: Rectangle {
-                                        background: MacTheme.card-inset;
+                                        background: StudioTheme.card-inset;
                                         VerticalLayout {
-                                            Rectangle { height: 1px; background: MacTheme.divider; }
+                                            Rectangle { height: 1px; background: StudioTheme.divider; }
                                             VerticalLayout {
                                                 padding: 10px;
                                                 spacing: 7px;
@@ -2277,7 +2390,7 @@ export component MainWindow inherits Window {
                                         spacing: 8px;
                                         if !root.compact: Text {
                                             text: "每行一条域名或 CIDR，保存后即时热重载";
-                                            color: MacTheme.text-tertiary;
+                                            color: StudioTheme.text-tertiary;
                                             font-size: 11px;
                                             vertical-alignment: center;
                                             horizontal-stretch: 1;
@@ -2309,13 +2422,13 @@ export component MainWindow inherits Window {
                                     label: "上传流量 ↑";
                                     value: root.stat-upload;
                                     sub: root.proxy-running ? "通道活跃" : "待机";
-                                    value-color: MacTheme.blue;
+                                    value-color: StudioTheme.text-primary;
                                 }
                                 StatTile {
                                     label: "下载流量 ↓";
                                     value: root.stat-download;
                                     sub: root.proxy-mode;
-                                    value-color: MacTheme.green;
+                                    value-color: StudioTheme.green;
                                 }
                                 StatTile {
                                     label: "连接与时长";
@@ -2326,7 +2439,7 @@ export component MainWindow inherits Window {
                                     label: "节点与内核";
                                     value: root.active-node-label;
                                     sub: root.failover-label + " · " + root.naive-version;
-                                    value-color: root.naive-running ? MacTheme.text-primary : MacTheme.text-secondary;
+                                    value-color: root.naive-running ? StudioTheme.text-primary : StudioTheme.text-secondary;
                                 }
                             }
 
@@ -2338,13 +2451,13 @@ export component MainWindow inherits Window {
                                         label: "上传流量 ↑";
                                         value: root.stat-upload;
                                         sub: root.proxy-running ? "通道活跃" : "待机";
-                                        value-color: MacTheme.blue;
+                                        value-color: StudioTheme.text-primary;
                                     }
                                     StatTile {
                                         label: "下载流量 ↓";
                                         value: root.stat-download;
                                         sub: root.proxy-mode;
-                                        value-color: MacTheme.green;
+                                        value-color: StudioTheme.green;
                                     }
                                 }
                                 HorizontalLayout {
@@ -2358,7 +2471,7 @@ export component MainWindow inherits Window {
                                         label: "节点与内核";
                                         value: root.active-node-label;
                                         sub: root.failover-label + " · " + root.naive-version;
-                                        value-color: root.naive-running ? MacTheme.text-primary : MacTheme.text-secondary;
+                                        value-color: root.naive-running ? StudioTheme.text-primary : StudioTheme.text-secondary;
                                     }
                                 }
                             }
@@ -2378,7 +2491,7 @@ export component MainWindow inherits Window {
                                         spacing: 3px;
                                         Text {
                                             text: "国内直连";
-                                            color: MacTheme.text-secondary;
+                                            color: StudioTheme.text-secondary;
                                             font-size: 10.5px;
                                             font-weight: 600;
                                         }
@@ -2392,7 +2505,7 @@ export component MainWindow inherits Window {
                                         }
                                     }
 
-                                    Rectangle { width: 1px; background: MacTheme.divider; }
+                                    Rectangle { width: 1px; background: StudioTheme.divider; }
 
                                     VerticalLayout {
                                         horizontal-stretch: 1;
@@ -2400,7 +2513,7 @@ export component MainWindow inherits Window {
                                         spacing: 3px;
                                         Text {
                                             text: "代理 TCP";
-                                            color: MacTheme.text-secondary;
+                                            color: StudioTheme.text-secondary;
                                             font-size: 10.5px;
                                             font-weight: 600;
                                         }
@@ -2414,7 +2527,7 @@ export component MainWindow inherits Window {
                                         }
                                     }
 
-                                    Rectangle { width: 1px; background: MacTheme.divider; }
+                                    Rectangle { width: 1px; background: StudioTheme.divider; }
 
                                     VerticalLayout {
                                         horizontal-stretch: 1;
@@ -2422,7 +2535,7 @@ export component MainWindow inherits Window {
                                         spacing: 3px;
                                         Text {
                                             text: "代理 UoT";
-                                            color: MacTheme.text-secondary;
+                                            color: StudioTheme.text-secondary;
                                             font-size: 10.5px;
                                             font-weight: 600;
                                         }
@@ -2452,7 +2565,7 @@ export component MainWindow inherits Window {
                             if root.compact: GroupedCard {
                                 VerticalLayout {
                                     Rectangle {
-                                        background: MacTheme.card-inset;
+                                        background: StudioTheme.card-inset;
                                         HorizontalLayout {
                                             padding-left: 12px;
                                             padding-right: 10px;
@@ -2461,7 +2574,7 @@ export component MainWindow inherits Window {
                                             spacing: 8px;
                                             Text {
                                                 text: "三路连通性诊断";
-                                                color: MacTheme.text-secondary;
+                                                color: StudioTheme.text-secondary;
                                                 font-size: 11.5px;
                                                 font-weight: 600;
                                                 vertical-alignment: center;
@@ -2475,13 +2588,13 @@ export component MainWindow inherits Window {
                                             }
                                         }
                                     }
-                                    Rectangle { height: 1px; background: MacTheme.divider; }
+                                    Rectangle { height: 1px; background: StudioTheme.divider; }
                                     HorizontalLayout {
                                         padding-left: 12px;
                                         padding-right: 12px;
                                         padding-top: 8px;
                                         padding-bottom: 8px;
-                                        Text { text: "国内直连"; color: MacTheme.text-primary; font-size: 12.5px; vertical-alignment: center; horizontal-stretch: 1; }
+                                        Text { text: "国内直连"; color: StudioTheme.text-primary; font-size: 12.5px; vertical-alignment: center; horizontal-stretch: 1; }
                                         MiniBadge { label: root.probe-cn; text-color: root.latency-color(root.probe-cn-level); bg-color: root.latency-bg(root.probe-cn-level); }
                                     }
                                     Hairline {}
@@ -2490,7 +2603,7 @@ export component MainWindow inherits Window {
                                         padding-right: 12px;
                                         padding-top: 8px;
                                         padding-bottom: 8px;
-                                        Text { text: "代理 TCP"; color: MacTheme.text-primary; font-size: 12.5px; vertical-alignment: center; horizontal-stretch: 1; }
+                                        Text { text: "代理 TCP"; color: StudioTheme.text-primary; font-size: 12.5px; vertical-alignment: center; horizontal-stretch: 1; }
                                         MiniBadge { label: root.probe-tcp; text-color: root.latency-color(root.probe-tcp-level); bg-color: root.latency-bg(root.probe-tcp-level); }
                                     }
                                     Hairline {}
@@ -2499,7 +2612,7 @@ export component MainWindow inherits Window {
                                         padding-right: 12px;
                                         padding-top: 8px;
                                         padding-bottom: 8px;
-                                        Text { text: "代理 UoT"; color: MacTheme.text-primary; font-size: 12.5px; vertical-alignment: center; horizontal-stretch: 1; }
+                                        Text { text: "代理 UoT"; color: StudioTheme.text-primary; font-size: 12.5px; vertical-alignment: center; horizontal-stretch: 1; }
                                         MiniBadge { label: root.probe-uot; text-color: root.latency-color(root.probe-uot-level); bg-color: root.latency-bg(root.probe-uot-level); }
                                     }
                                 }
@@ -2509,7 +2622,7 @@ export component MainWindow inherits Window {
                             GroupedCard {
                                 VerticalLayout {
                                     Rectangle {
-                                        background: MacTheme.card-inset;
+                                        background: StudioTheme.card-inset;
                                         HorizontalLayout {
                                             padding-left: 12px;
                                             padding-right: 10px;
@@ -2519,7 +2632,7 @@ export component MainWindow inherits Window {
 
                                             Text {
                                                 text: "运行日志";
-                                                color: MacTheme.text-primary;
+                                                color: StudioTheme.text-primary;
                                                 font-size: 12.5px;
                                                 font-weight: 600;
                                                 vertical-alignment: center;
@@ -2553,7 +2666,7 @@ export component MainWindow inherits Window {
                                         }
                                     }
 
-                                    Rectangle { height: 1px; background: MacTheme.divider; }
+                                    Rectangle { height: 1px; background: StudioTheme.divider; }
 
                                     VerticalLayout {
                                         padding: 8px;
@@ -2595,13 +2708,13 @@ export component MainWindow inherits Window {
                                             spacing: 1px;
                                             Text {
                                                 text: "外观主题";
-                                                color: MacTheme.text-primary;
+                                                color: StudioTheme.text-primary;
                                                 font-size: 12.5px;
                                                 font-weight: 500;
                                             }
                                             Text {
                                                 text: "浅色 / 深色或跟随系统";
-                                                color: MacTheme.text-secondary;
+                                                color: StudioTheme.text-secondary;
                                                 font-size: 11px;
                                                 overflow: elide;
                                             }
@@ -2638,13 +2751,13 @@ export component MainWindow inherits Window {
                                             spacing: 1px;
                                             Text {
                                                 text: "运行模式";
-                                                color: MacTheme.text-primary;
+                                                color: StudioTheme.text-primary;
                                                 font-size: 12.5px;
                                                 font-weight: 500;
                                             }
                                             Text {
                                                 text: "系统代理免提权，TUN 接管全系统流量";
-                                                color: MacTheme.text-secondary;
+                                                color: StudioTheme.text-secondary;
                                                 font-size: 11px;
                                                 overflow: elide;
                                             }
@@ -2680,13 +2793,13 @@ export component MainWindow inherits Window {
                                             spacing: 1px;
                                             Text {
                                                 text: "本地混合端口";
-                                                color: MacTheme.text-primary;
+                                                color: StudioTheme.text-primary;
                                                 font-size: 12.5px;
                                                 font-weight: 500;
                                             }
                                             Text {
                                                 text: "HTTP + SOCKS5 同端口监听";
-                                                color: MacTheme.text-secondary;
+                                                color: StudioTheme.text-secondary;
                                                 font-size: 11px;
                                                 overflow: elide;
                                             }
@@ -2747,13 +2860,13 @@ export component MainWindow inherits Window {
                                             spacing: 1px;
                                             Text {
                                                 text: "DNS 模式";
-                                                color: MacTheme.text-primary;
+                                                color: StudioTheme.text-primary;
                                                 font-size: 12.5px;
                                                 font-weight: 500;
                                             }
                                             Text {
                                                 text: "Real-IP 无污染 / FakeIP 极速";
-                                                color: MacTheme.text-secondary;
+                                                color: StudioTheme.text-secondary;
                                                 font-size: 11px;
                                                 overflow: elide;
                                             }
@@ -2795,7 +2908,7 @@ export component MainWindow inherits Window {
                                         spacing: 10px;
                                         Text {
                                             text: "国内 DNS";
-                                            color: MacTheme.text-primary;
+                                            color: StudioTheme.text-primary;
                                             font-size: 12.5px;
                                             font-weight: 500;
                                             vertical-alignment: center;
@@ -2813,7 +2926,7 @@ export component MainWindow inherits Window {
                                         padding-top: 7px;
                                         padding-bottom: 7px;
                                         spacing: 5px;
-                                        Text { text: "国内 DNS"; color: MacTheme.text-primary; font-size: 12px; font-weight: 500; }
+                                        Text { text: "国内 DNS"; color: StudioTheme.text-primary; font-size: 12px; font-weight: 500; }
                                         LineEdit { text <=> root.opt-cn-dns; min-width: 0px; }
                                     }
                                     Hairline {}
@@ -2825,7 +2938,7 @@ export component MainWindow inherits Window {
                                         spacing: 10px;
                                         Text {
                                             text: "海外 DNS";
-                                            color: MacTheme.text-primary;
+                                            color: StudioTheme.text-primary;
                                             font-size: 12.5px;
                                             font-weight: 500;
                                             vertical-alignment: center;
@@ -2843,7 +2956,7 @@ export component MainWindow inherits Window {
                                         padding-top: 7px;
                                         padding-bottom: 7px;
                                         spacing: 5px;
-                                        Text { text: "海外 DNS"; color: MacTheme.text-primary; font-size: 12px; font-weight: 500; }
+                                        Text { text: "海外 DNS"; color: StudioTheme.text-primary; font-size: 12px; font-weight: 500; }
                                         LineEdit { text <=> root.opt-remote-dns; min-width: 0px; }
                                     }
                                 }
@@ -2853,10 +2966,62 @@ export component MainWindow inherits Window {
                             SectionHeader { title: "平台设置"; }
                             GroupedCard {
                                 VerticalLayout {
-                                    if !root.is-android: SettingSwitchRow {
-                                        title: "关闭窗口时最小化到系统托盘";
-                                        subtitle: "后台常驻极低内存，随时从托盘切换模式";
-                                        checked <=> root.opt-close-to-tray;
+                                    if !root.is-android: VerticalLayout {
+                                        SettingSwitchRow {
+                                            title: "关闭窗口时最小化到系统托盘";
+                                            subtitle: "后台常驻极低内存，随时从托盘切换模式";
+                                            checked <=> root.opt-close-to-tray;
+                                        }
+                                        Hairline {}
+                                        Rectangle {
+                                            background: tray-spd-ta.has-hover ? StudioTheme.card-hover : transparent;
+
+                                            tray-spd-ta := TouchArea {
+                                                clicked => {
+                                                    root.opt-show-tray-speed = !root.opt-show-tray-speed;
+                                                    root.toggle-tray-speed(root.opt-show-tray-speed);
+                                                }
+                                            }
+
+                                            HorizontalLayout {
+                                                padding-left: 12px;
+                                                padding-right: 12px;
+                                                padding-top: 8px;
+                                                padding-bottom: 8px;
+                                                spacing: 10px;
+                                                alignment: space-between;
+
+                                                VerticalLayout {
+                                                    horizontal-stretch: 1;
+                                                    min-width: 0px;
+                                                    spacing: 1px;
+                                                    alignment: center;
+
+                                                    Text {
+                                                        text: "状态栏显示实时网速";
+                                                        color: StudioTheme.text-primary;
+                                                        font-size: 12.5px;
+                                                        font-weight: 500;
+                                                        wrap: word-wrap;
+                                                    }
+                                                    Text {
+                                                        text: "在顶部菜单栏实时显示代理上下行速率";
+                                                        color: StudioTheme.text-secondary;
+                                                        font-size: 11px;
+                                                        wrap: word-wrap;
+                                                    }
+                                                }
+
+                                                VerticalLayout {
+                                                    alignment: center;
+                                                    MacSwitch {
+                                                        checked <=> root.opt-show-tray-speed;
+                                                        controlled: false;
+                                                        toggled(v) => { root.toggle-tray-speed(v); }
+                                                    }
+                                                }
+                                            }
+                                        }
                                     }
 
                                     if root.is-android: VerticalLayout {
@@ -2869,7 +3034,7 @@ export component MainWindow inherits Window {
 
                                             Text {
                                                 text: "Android 分应用模式";
-                                                color: MacTheme.text-primary;
+                                                color: StudioTheme.text-primary;
                                                 font-size: 12.5px;
                                                 font-weight: 500;
                                                 vertical-alignment: center;
@@ -2893,7 +3058,7 @@ export component MainWindow inherits Window {
                                         }
                                         Hairline {}
                                         Rectangle {
-                                            background: pick-app-ta.has-hover ? MacTheme.card-hover : transparent;
+                                            background: pick-app-ta.has-hover ? StudioTheme.card-hover : transparent;
                                             pick-app-ta := TouchArea {
                                                 clicked => { root.pick-android-apps(); }
                                             }
@@ -2905,7 +3070,7 @@ export component MainWindow inherits Window {
                                                 spacing: 8px;
                                                 Text {
                                                     text: "选择应用";
-                                                    color: MacTheme.text-primary;
+                                                    color: StudioTheme.text-primary;
                                                     font-size: 12.5px;
                                                     font-weight: 500;
                                                     vertical-alignment: center;
@@ -2913,14 +3078,14 @@ export component MainWindow inherits Window {
                                                 }
                                                 Text {
                                                     text: "选择已安装 App";
-                                                    color: MacTheme.blue;
+                                                    color: StudioTheme.text-primary;
                                                     font-size: 11.5px;
                                                     font-weight: 500;
                                                     vertical-alignment: center;
                                                 }
                                                 VerticalLayout {
                                                     alignment: center;
-                                                    IconChevron { tint: MacTheme.text-tertiary; }
+                                                    IconChevron { tint: StudioTheme.text-tertiary; }
                                                 }
                                             }
                                         }
@@ -2933,7 +3098,7 @@ export component MainWindow inherits Window {
                                             spacing: 5px;
                                             Text {
                                                 text: "包名列表（逗号分隔）";
-                                                color: MacTheme.text-secondary;
+                                                color: StudioTheme.text-secondary;
                                                 font-size: 11px;
                                             }
                                             LineEdit {
@@ -2950,7 +3115,7 @@ export component MainWindow inherits Window {
                                 spacing: 8px;
                                 if !root.compact: Text {
                                     text: "修改代理模式、端口或 DNS 后请重启总开关生效";
-                                    color: MacTheme.text-tertiary;
+                                    color: StudioTheme.text-tertiary;
                                     font-size: 11px;
                                     vertical-alignment: center;
                                     horizontal-stretch: 1;
@@ -2969,7 +3134,7 @@ export component MainWindow inherits Window {
                             GroupedCard {
                                 VerticalLayout {
                                     Rectangle {
-                                        background: upd-hdr-ta.has-hover ? MacTheme.card-hover : transparent;
+                                        background: upd-hdr-ta.has-hover ? StudioTheme.card-hover : transparent;
                                         upd-hdr-ta := TouchArea {
                                             clicked => { root.update-section-open = !root.update-section-open; }
                                         }
@@ -2986,13 +3151,13 @@ export component MainWindow inherits Window {
                                                 spacing: 1px;
                                                 Text {
                                                     text: "更新源与内核更新";
-                                                    color: MacTheme.text-primary;
+                                                    color: StudioTheme.text-primary;
                                                     font-size: 12.5px;
                                                     font-weight: 600;
                                                 }
                                                 Text {
                                                     text: "客户端 " + root.app-version + "  ·  Naive 内核 " + root.naive-version;
-                                                    color: root.naive-running ? MacTheme.green : MacTheme.text-secondary;
+                                                    color: root.naive-running ? StudioTheme.green : StudioTheme.text-secondary;
                                                     font-size: 11px;
                                                     overflow: elide;
                                                 }
@@ -3001,7 +3166,7 @@ export component MainWindow inherits Window {
                                             VerticalLayout {
                                                 alignment: center;
                                                 IconChevron {
-                                                    tint: MacTheme.text-tertiary;
+                                                    tint: StudioTheme.text-tertiary;
                                                     expanded: root.update-section-open;
                                                 }
                                             }
@@ -3009,10 +3174,10 @@ export component MainWindow inherits Window {
                                     }
 
                                     if root.update-section-open: VerticalLayout {
-                                        Rectangle { height: 1px; background: MacTheme.divider; }
+                                        Rectangle { height: 1px; background: StudioTheme.divider; }
 
                                         Rectangle {
-                                            background: MacTheme.card-inset;
+                                            background: StudioTheme.card-inset;
                                             HorizontalLayout {
                                                 padding-left: 12px;
                                                 padding-right: 12px;
@@ -3020,7 +3185,7 @@ export component MainWindow inherits Window {
                                                 padding-bottom: 7px;
                                                 Text {
                                                     text: root.upd-version-info;
-                                                    color: MacTheme.blue;
+                                                    color: StudioTheme.text-primary;
                                                     font-size: 11.5px;
                                                     wrap: word-wrap;
                                                     horizontal-stretch: 1;
@@ -3034,7 +3199,7 @@ export component MainWindow inherits Window {
                                             padding-top: 8px;
                                             padding-bottom: 8px;
                                             spacing: 7px;
-                                            Text { text: "GitHub 仓库与镜像加速"; color: MacTheme.text-secondary; font-size: 11px; }
+                                            Text { text: "GitHub 仓库与镜像加速"; color: StudioTheme.text-secondary; font-size: 11px; }
                                             LineEdit {
                                                 placeholder-text: "GitHub 仓库 (PixelCatICU/naive-uot-client)";
                                                 text <=> root.upd-github-repo;
@@ -3084,7 +3249,7 @@ export component MainWindow inherits Window {
                             GroupedCard {
                                 VerticalLayout {
                                     Rectangle {
-                                        background: bak-hdr-ta.has-hover ? MacTheme.card-hover : transparent;
+                                        background: bak-hdr-ta.has-hover ? StudioTheme.card-hover : transparent;
                                         bak-hdr-ta := TouchArea {
                                             clicked => { root.backup-section-open = !root.backup-section-open; }
                                         }
@@ -3101,13 +3266,13 @@ export component MainWindow inherits Window {
                                                 spacing: 1px;
                                                 Text {
                                                     text: "配置备份与迁移";
-                                                    color: MacTheme.text-primary;
+                                                    color: StudioTheme.text-primary;
                                                     font-size: 12.5px;
                                                     font-weight: 600;
                                                 }
                                                 Text {
                                                     text: "Desktop ↔ Android 跨端统一 JSON 导入导出";
-                                                    color: MacTheme.text-secondary;
+                                                    color: StudioTheme.text-secondary;
                                                     font-size: 11px;
                                                     overflow: elide;
                                                 }
@@ -3116,7 +3281,7 @@ export component MainWindow inherits Window {
                                             VerticalLayout {
                                                 alignment: center;
                                                 IconChevron {
-                                                    tint: MacTheme.text-tertiary;
+                                                    tint: StudioTheme.text-tertiary;
                                                     expanded: root.backup-section-open;
                                                 }
                                             }
@@ -3124,7 +3289,7 @@ export component MainWindow inherits Window {
                                     }
 
                                     if root.backup-section-open: VerticalLayout {
-                                        Rectangle { height: 1px; background: MacTheme.divider; }
+                                        Rectangle { height: 1px; background: StudioTheme.divider; }
                                         VerticalLayout {
                                             padding: 10px;
                                             spacing: 8px;
@@ -3164,13 +3329,13 @@ export component MainWindow inherits Window {
         // ================= MOBILE BOTTOM 4-TAB BAR (50px) =================
         if root.compact: Rectangle {
             height: 50px;
-            background: MacTheme.toolbar;
+            background: StudioTheme.toolbar;
 
             Rectangle {
                 y: 0px;
                 width: parent.width;
                 height: 1px;
-                background: MacTheme.border;
+                background: StudioTheme.border;
             }
 
             HorizontalLayout {

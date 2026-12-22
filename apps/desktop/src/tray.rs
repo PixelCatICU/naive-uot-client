@@ -1,29 +1,165 @@
 //! Native OS system tray (macOS menu bar / Windows taskbar tray / Linux AppIndicator).
 
 use naive_core::config::RoutingMode;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::time::{Duration, Instant};
 use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
+
+#[derive(Clone, Copy)]
+struct SpeedSample {
+    at: Instant,
+    tx_bytes: u64,
+    rx_bytes: u64,
+}
+
+struct SpeedTracker {
+    prev: Option<SpeedSample>,
+    last_tx_bps: u64,
+    last_rx_bps: u64,
+}
+
+impl SpeedTracker {
+    fn new() -> Self {
+        Self {
+            prev: None,
+            last_tx_bps: 0,
+            last_rx_bps: 0,
+        }
+    }
+
+    fn reset(&mut self) {
+        self.prev = None;
+        self.last_tx_bps = 0;
+        self.last_rx_bps = 0;
+    }
+
+    /// Record `(now, tx_bytes, rx_bytes)` while running and return freshly computed `(tx_bps, rx_bps)`
+    /// on the initial baseline and every ~1 second thereafter.
+    fn update(&mut self, now: Instant, tx_bytes: u64, rx_bytes: u64) -> Option<(u64, u64)> {
+        match self.prev {
+            None => {
+                self.prev = Some(SpeedSample {
+                    at: now,
+                    tx_bytes,
+                    rx_bytes,
+                });
+                self.last_tx_bps = 0;
+                self.last_rx_bps = 0;
+                Some((0, 0))
+            }
+            Some(prev) => {
+                let elapsed = now.saturating_duration_since(prev.at);
+                if elapsed < Duration::from_millis(950) {
+                    return None;
+                }
+                let secs = elapsed.as_secs_f64().max(0.001);
+                let dt_tx = tx_bytes.saturating_sub(prev.tx_bytes);
+                let dt_rx = rx_bytes.saturating_sub(prev.rx_bytes);
+                let tx_bps = (dt_tx as f64 / secs).round() as u64;
+                let rx_bps = (dt_rx as f64 / secs).round() as u64;
+                self.prev = Some(SpeedSample {
+                    at: now,
+                    tx_bytes,
+                    rx_bytes,
+                });
+                self.last_tx_bps = tx_bps;
+                self.last_rx_bps = rx_bps;
+                Some((tx_bps, rx_bps))
+            }
+        }
+    }
+
+    fn current_bps(&self) -> (u64, u64) {
+        (self.last_tx_bps, self.last_rx_bps)
+    }
+}
+
+/// Format a single per-second byte rate into compact, low-jitter tray text (`0K`, `512B`, `12K`, `1.4M`, `2.5G`).
+pub fn format_tray_speed(bps: u64) -> String {
+    const KIB: f64 = 1024.0;
+    const MIB: f64 = 1024.0 * 1024.0;
+    const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
+
+    if bps == 0 {
+        return "0K".to_string();
+    }
+    if bps < 1024 {
+        return format!("{bps}B");
+    }
+
+    let v = bps as f64;
+    if v < MIB {
+        let kb = v / KIB;
+        if kb.round() >= 1024.0 {
+            return "1.0M".to_string();
+        }
+        return format!("{kb:.0}K");
+    }
+    if v < GIB {
+        let mb = v / MIB;
+        if mb >= 1023.95 {
+            return "1.0G".to_string();
+        }
+        if mb < 100.0 {
+            return format!("{mb:.1}M");
+        }
+        return format!("{mb:.0}M");
+    }
+    let gb = v / GIB;
+    if gb < 100.0 {
+        format!("{gb:.1}G")
+    } else {
+        format!("{gb:.0}G")
+    }
+}
+
+/// Format an upload/download pair for the status bar / tooltip (e.g. `↑0K ↓0K`, `↑12K ↓1.4M`).
+pub fn format_tray_speed_pair(tx_bps: u64, rx_bps: u64) -> String {
+    format!(
+        "↑{} ↓{}",
+        format_tray_speed(tx_bps),
+        format_tray_speed(rx_bps)
+    )
+}
 
 pub struct TrayHandles {
     tray: TrayIcon,
     item_toggle: MenuItem,
+    item_toggle_speed: CheckMenuItem,
     item_bypass_cn: CheckMenuItem,
     item_global: CheckMenuItem,
     item_proxy_foreign: CheckMenuItem,
     pub id_show: MenuId,
     pub id_toggle: MenuId,
+    pub id_toggle_speed: MenuId,
     pub id_bypass_cn: MenuId,
     pub id_global: MenuId,
     pub id_proxy_foreign: MenuId,
     pub id_quit: MenuId,
     last_running: Cell<Option<bool>>,
     last_mode: Cell<Option<RoutingMode>>,
+    last_show_speed: Cell<Option<bool>>,
+    last_title: RefCell<String>,
+    speed_tracker: RefCell<SpeedTracker>,
 }
 
 impl TrayHandles {
-    pub fn sync_state(&self, running: bool, mode: RoutingMode) {
-        if self.last_running.get() != Some(running) {
+    pub fn sync_speed_checkbox(&self, checked: bool) {
+        self.last_show_speed.set(Some(checked));
+        self.item_toggle_speed.set_checked(checked);
+    }
+
+    pub fn sync_state(
+        &self,
+        running: bool,
+        mode: RoutingMode,
+        show_tray_speed: bool,
+        bytes_up: u64,
+        bytes_down: u64,
+    ) {
+        let running_changed = self.last_running.get() != Some(running);
+        if running_changed {
             self.last_running.set(Some(running));
             let label = if running {
                 "关闭代理 (运行中)"
@@ -31,18 +167,55 @@ impl TrayHandles {
                 "开启代理 (已停止)"
             };
             self.item_toggle.set_text(label);
-            let tooltip = if running {
-                "NaiveProxy UoT Client - 运行中"
-            } else {
-                "NaiveProxy UoT Client - 已停止"
-            };
-            let _ = self.tray.set_tooltip(Some(tooltip));
             if let Ok(icon) = build_tray_icon(running) {
                 let _ = self.tray.set_icon(Some(icon));
                 #[cfg(target_os = "macos")]
                 self.tray.set_icon_as_template(true);
             }
+            if !running {
+                self.speed_tracker.borrow_mut().reset();
+            }
         }
+
+        let show_speed_changed = self.last_show_speed.get() != Some(show_tray_speed);
+        if show_speed_changed {
+            self.last_show_speed.set(Some(show_tray_speed));
+            self.item_toggle_speed.set_checked(show_tray_speed);
+        }
+
+        if running {
+            let newly_sampled =
+                self.speed_tracker
+                    .borrow_mut()
+                    .update(Instant::now(), bytes_up, bytes_down);
+            if show_tray_speed {
+                if running_changed || show_speed_changed || newly_sampled.is_some() {
+                    let (tx_bps, rx_bps) = newly_sampled
+                        .unwrap_or_else(|| self.speed_tracker.borrow().current_bps());
+                    let title = format_tray_speed_pair(tx_bps, rx_bps);
+                    let mut last_title = self.last_title.borrow_mut();
+                    if *last_title != title || running_changed || show_speed_changed {
+                        #[cfg(target_os = "macos")]
+                        self.tray.set_title(Some(&title));
+                        let tooltip = format!("NaiveProxy UoT Client - 运行中 ({title})");
+                        let _ = self.tray.set_tooltip(Some(&tooltip));
+                        *last_title = title;
+                    }
+                }
+            } else if running_changed || show_speed_changed || !self.last_title.borrow().is_empty()
+            {
+                #[cfg(target_os = "macos")]
+                self.tray.set_title(Some(""));
+                let _ = self.tray.set_tooltip(Some("NaiveProxy UoT Client - 运行中"));
+                self.last_title.borrow_mut().clear();
+            }
+        } else if running_changed || show_speed_changed || !self.last_title.borrow().is_empty() {
+            #[cfg(target_os = "macos")]
+            self.tray.set_title(Some(""));
+            let _ = self.tray.set_tooltip(Some("NaiveProxy UoT Client - 已停止"));
+            self.last_title.borrow_mut().clear();
+        }
+
         if self.last_mode.get() != Some(mode) {
             self.last_mode.set(Some(mode));
             self.item_bypass_cn.set_checked(mode == RoutingMode::BypassCn);
@@ -53,10 +226,14 @@ impl TrayHandles {
     }
 }
 
-pub fn create_system_tray(initial_mode: RoutingMode) -> Result<TrayHandles, String> {
+pub fn create_system_tray(
+    initial_mode: RoutingMode,
+    initial_show_speed: bool,
+) -> Result<TrayHandles, String> {
     let menu = Menu::new();
     let item_show = MenuItem::new("显示主窗口", true, None);
     let item_toggle = MenuItem::new("开启代理 (已停止)", true, None);
+    let item_toggle_speed = CheckMenuItem::new("显示状态栏网速", true, initial_show_speed, None);
     let item_bypass_cn =
         CheckMenuItem::new("模式：绕过大陆", true, initial_mode == RoutingMode::BypassCn, None);
     let item_global =
@@ -71,6 +248,7 @@ pub fn create_system_tray(initial_mode: RoutingMode) -> Result<TrayHandles, Stri
 
     let _ = menu.append(&item_show);
     let _ = menu.append(&item_toggle);
+    let _ = menu.append(&item_toggle_speed);
     let _ = menu.append(&PredefinedMenuItem::separator());
     let _ = menu.append(&item_bypass_cn);
     let _ = menu.append(&item_global);
@@ -91,6 +269,7 @@ pub fn create_system_tray(initial_mode: RoutingMode) -> Result<TrayHandles, Stri
 
     let id_show = item_show.id().clone();
     let id_toggle = item_toggle.id().clone();
+    let id_toggle_speed = item_toggle_speed.id().clone();
     let id_bypass_cn = item_bypass_cn.id().clone();
     let id_global = item_global.id().clone();
     let id_proxy_foreign = item_proxy_foreign.id().clone();
@@ -99,17 +278,22 @@ pub fn create_system_tray(initial_mode: RoutingMode) -> Result<TrayHandles, Stri
     Ok(TrayHandles {
         tray,
         item_toggle,
+        item_toggle_speed,
         item_bypass_cn,
         item_global,
         item_proxy_foreign,
         id_show,
         id_toggle,
+        id_toggle_speed,
         id_bypass_cn,
         id_global,
         id_proxy_foreign,
         id_quit,
         last_running: Cell::new(Some(false)),
         last_mode: Cell::new(Some(initial_mode)),
+        last_show_speed: Cell::new(Some(initial_show_speed)),
+        last_title: RefCell::new(String::new()),
+        speed_tracker: RefCell::new(SpeedTracker::new()),
     })
 }
 
@@ -122,14 +306,14 @@ fn build_tray_icon(running: bool) -> Result<Icon, String> {
     Icon::from_rgba(rgba, size, size).map_err(|e| e.to_string())
 }
 
-/// Renders a crisp 32x32 (`@2x` Retina) minimalist paper-plane tray icon matching the
-/// Apple Pro Titanium app icon via 4x4 supersampled exact SDF geometry.
+/// Renders a crisp 32x32 (`@2x` Retina) `libraries.dev`-inspired continuous kinetic zigzag
+/// tray icon via 4x4 supersampled exact Euclidean SDF geometry (rounded caps & joins).
 ///
 /// - macOS: monochrome black template pixels with alpha (`set_icon_as_template(true)`) so
-///   AppKit automatically adapts to Light and Dark menu bars; stopped renders a crisp hollow
-///   outline paper plane while running renders a solid filled plane with a bottom-right dot.
-/// - Windows/Linux: Space Black Titanium squircle badge with pure-white & emerald-mint
-///   two-facet paper plane and an emerald active badge dot when running.
+///   AppKit automatically adapts to Light and Dark menu bars; stopped renders a lighter stroke
+///   while running renders a bolder stroke plus a crisp indicator dot.
+/// - Windows/Linux: matte `#121212` obsidian squircle badge with crisp pure-white kinetic zigzag
+///   stroke and an emerald active badge dot when running (strictly zero blue).
 fn render_tray_rgba(running: bool) -> (Vec<u8>, u32) {
     #[cfg(target_os = "macos")]
     {
@@ -183,115 +367,49 @@ where
     (rgba, SIZE as u32)
 }
 
+/// Exact `libraries.dev` kinetic zigzag polyline vertices:
+/// `M21.3352 10.3354 L6.89079 13.3354 L18.0019 7.33536 L1.33524 9.33536 L19.3352 1.33536 L1.33524 4.33536 L9.33524 1.33536`
+const LIBDEV_ZIGZAG_RAW: [(f32, f32); 7] = [
+    (21.3352, 10.3354),
+    (6.89079, 13.3354),
+    (18.0019, 7.33536),
+    (1.33524, 9.33536),
+    (19.3352, 1.33536),
+    (1.33524, 4.33536),
+    (9.33524, 1.33536),
+];
+
+/// Pre-transformed continuous kinetic zigzag polyline with exact Euclidean rounded-cap/join distance.
 #[derive(Clone, Copy)]
-struct PlaneQuad {
-    tip: (f32, f32),
-    left: (f32, f32),
-    notch: (f32, f32),
-    right: (f32, f32),
+struct KineticZigzag {
+    pts: [(f32, f32); 7],
 }
 
-impl PlaneQuad {
-    /// Constructs our unified 45°-upward-right swift paper plane scaled from the
-    /// 1024x1024 master geometry (`u_T=320, u_M=-164, u_C=-54, v_wing=±214`).
-    fn unified(cx: f32, cy: f32, scale: f32) -> Self {
-        let inv_s2 = std::f32::consts::FRAC_1_SQRT_2;
-        let pt = |u: f32, v: f32| -> (f32, f32) {
-            (cx + (u - v) * inv_s2 * scale, cy + (-u - v) * inv_s2 * scale)
-        };
-        Self {
-            tip: pt(320.0, 0.0),
-            left: pt(-164.0, 214.0),
-            notch: pt(-54.0, 0.0),
-            right: pt(-164.0, -214.0),
+impl KineticZigzag {
+    fn centered(cx: f32, cy: f32, scale: f32) -> Self {
+        // Bounding box of LIBDEV_ZIGZAG_RAW: x in [1.33524, 21.3352], y in [1.33536, 13.3354]
+        const SRC_CX: f32 = 11.33522;
+        const SRC_CY: f32 = 7.33538;
+        let mut pts = [(0.0f32, 0.0f32); 7];
+        for (i, &(rx, ry)) in LIBDEV_ZIGZAG_RAW.iter().enumerate() {
+            pts[i] = (cx + (rx - SRC_CX) * scale, cy + (ry - SRC_CY) * scale);
         }
+        Self { pts }
     }
 
-    /// Exact Euclidean signed distance to the outer contour of the dart polygon
-    /// (negative inside, positive outside, zero along the four outer edges).
-    fn sd(&self, x: f32, y: f32) -> f32 {
-        let d_edge = sd_segment(x, y, self.tip.0, self.tip.1, self.left.0, self.left.1)
-            .min(sd_segment(
-                x,
-                y,
-                self.left.0,
-                self.left.1,
-                self.notch.0,
-                self.notch.1,
-            ))
-            .min(sd_segment(
-                x,
-                y,
-                self.notch.0,
-                self.notch.1,
-                self.right.0,
-                self.right.1,
-            ))
-            .min(sd_segment(
-                x,
-                y,
-                self.right.0,
-                self.right.1,
-                self.tip.0,
-                self.tip.1,
-            ));
-        let inside = point_in_triangle(x, y, self.tip, self.left, self.notch)
-            || point_in_triangle(x, y, self.tip, self.notch, self.right);
-        if inside { -d_edge } else { d_edge }
+    /// Unsigned Euclidean distance to the 6-segment polyline (taking the minimum over segments
+    /// automatically yields circular rounded caps and circular rounded joins).
+    #[inline]
+    fn dist(&self, x: f32, y: f32) -> f32 {
+        let mut best = f32::MAX;
+        for w in self.pts.windows(2) {
+            let d = sd_segment(x, y, w[0].0, w[0].1, w[1].0, w[1].1);
+            if d < best {
+                best = d;
+            }
+        }
+        best
     }
-
-    /// Distance to the outer contour only (unsigned).
-    #[cfg(any(target_os = "macos", test))]
-    fn edge_dist(&self, x: f32, y: f32) -> f32 {
-        sd_segment(x, y, self.tip.0, self.tip.1, self.left.0, self.left.1)
-            .min(sd_segment(
-                x,
-                y,
-                self.left.0,
-                self.left.1,
-                self.notch.0,
-                self.notch.1,
-            ))
-            .min(sd_segment(
-                x,
-                y,
-                self.notch.0,
-                self.notch.1,
-                self.right.0,
-                self.right.1,
-            ))
-            .min(sd_segment(
-                x,
-                y,
-                self.right.0,
-                self.right.1,
-                self.tip.0,
-                self.tip.1,
-            ))
-    }
-
-    /// Returns true if `(x, y)` lies on the lower-right shaded underside of the spine `tip -> notch`.
-    #[cfg(any(not(target_os = "macos"), test))]
-    fn is_lower_facet(&self, x: f32, y: f32) -> bool {
-        let dx = self.notch.0 - self.tip.0;
-        let dy = self.notch.1 - self.tip.1;
-        // Cross product `(notch - tip) x (p - tip)` is negative on the lower-right side
-        // in top-left screen coordinates.
-        dx * (y - self.tip.1) - dy * (x - self.tip.0) <= 0.0
-    }
-}
-
-#[inline]
-fn point_in_triangle(px: f32, py: f32, a: (f32, f32), b: (f32, f32), c: (f32, f32)) -> bool {
-    let cross = |p1: (f32, f32), p2: (f32, f32)| -> f32 {
-        (px - p2.0) * (p1.1 - p2.1) - (p1.0 - p2.0) * (py - p2.1)
-    };
-    let d1 = cross(a, b);
-    let d2 = cross(b, c);
-    let d3 = cross(c, a);
-    let has_neg = d1 < 0.0 || d2 < 0.0 || d3 < 0.0;
-    let has_pos = d1 > 0.0 || d2 > 0.0 || d3 > 0.0;
-    !(has_neg && has_pos)
 }
 
 #[inline]
@@ -307,31 +425,22 @@ fn sd_segment(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
 }
 
 /// macOS menu bar template icon (`rgb = 0,0,0` with smooth antialiased alpha).
+/// Stopped renders a lighter kinetic zigzag stroke; running renders a bolder stroke + active dot.
 #[cfg(any(target_os = "macos", test))]
 fn render_tray_rgba_macos(running: bool) -> (Vec<u8>, u32) {
-    // Slightly inset outline geometry so stopped (outline) and running (filled) share
-    // identical visual outer bounds in the macOS menu bar.
-    let plane_filled = PlaneQuad::unified(16.5, 15.5, 0.0465);
-    let plane_outline = PlaneQuad::unified(16.5, 15.5, 0.0445);
+    let zigzag = KineticZigzag::centered(16.0, 14.6, 1.24);
+    let half_stroke = if running { 1.15 } else { 0.80 };
 
     render_supersampled(|x, y| {
-        let alpha = if running {
-            // Solid filled swift paper-plane silhouette (softly rounded tips via +0.65px offset)
-            let d_plane = plane_filled.sd(x, y) - 0.65;
-            // Crisp status badge dot cleanly nested in the open lower-right pocket
-            let dx = x - 25.6;
-            let dy = y - 25.6;
-            let d_dot = (dx * dx + dy * dy).sqrt() - 3.0;
-            if d_plane <= 0.0 || d_dot <= 0.0 {
-                1.0
-            } else {
-                0.0
-            }
+        let on_stroke = zigzag.dist(x, y) <= half_stroke;
+        let on_dot = if running {
+            let dx = x - 26.2;
+            let dy = y - 26.2;
+            (dx * dx + dy * dy).sqrt() <= 2.65
         } else {
-            // Clean hollow outline paper plane (2.4px stroke = 1.2pt at @2x Retina)
-            let d_stroke = plane_outline.edge_dist(x, y) - 1.2;
-            if d_stroke <= 0.0 { 1.0 } else { 0.0 }
+            false
         };
+        let alpha = if on_stroke || on_dot { 1.0 } else { 0.0 };
         // macOS template images strictly use monochrome black pixels + alpha channel
         (0.0, 0.0, 0.0, alpha)
     })
@@ -380,108 +489,67 @@ fn sd_rounded_box(px: f32, py: f32, cx: f32, cy: f32, hx: f32, hy: f32, r: f32) 
     (ox * ox + oy * oy).sqrt() + qx.max(qy).min(0.0) - r
 }
 
-/// Windows / Linux full-color tray icon: Apple Space Black Titanium squircle badge
-/// carrying the pure-white & emerald-mint two-facet paper plane, plus an emerald active dot
-/// when running (zero blue).
+/// Windows / Linux full-color tray icon: matte `#121212` obsidian squircle badge
+/// carrying a crisp pure-white `libraries.dev` kinetic zigzag stroke, plus an emerald active dot
+/// when running (strictly zero blue).
 #[cfg(any(not(target_os = "macos"), test))]
 fn render_tray_rgba_color(running: bool) -> (Vec<u8>, u32) {
-    let plane = PlaneQuad::unified(16.4, 15.6, 0.0365);
+    let zigzag = KineticZigzag::centered(16.0, 15.6, 1.02);
+    let half_stroke = if running { 1.02 } else { 0.82 };
 
     render_supersampled(|x, y| {
         let mut color = [0.0f32; 4];
 
-        // 1. Apple Space Black / Titanium Graphite squircle badge
+        // 1. Matte #121212 obsidian squircle badge (pure neutral monochrome, zero blue)
         let d_box = sd_rounded_box(x, y, 16.0, 16.0, 14.0, 14.0, 6.4);
         if d_box <= 0.0 {
             let diag_t = ((x - 2.0) + (y - 2.0)) / 56.0;
             let bg = if running {
-                if diag_t < 0.52 {
-                    lerp_rgb(
-                        [43.0 / 255.0, 44.0 / 255.0, 49.0 / 255.0], // #2b2c31
-                        [26.0 / 255.0, 27.0 / 255.0, 31.0 / 255.0], // #1a1b1f
-                        diag_t / 0.52,
-                    )
-                } else {
-                    lerp_rgb(
-                        [26.0 / 255.0, 27.0 / 255.0, 31.0 / 255.0], // #1a1b1f
-                        [15.0 / 255.0, 16.0 / 255.0, 19.0 / 255.0], // #0f1013
-                        (diag_t - 0.52) / 0.48,
-                    )
-                }
-            } else {
-                // Slightly softer matte titanium graphite when stopped so active state pops
                 lerp_rgb(
-                    [56.0 / 255.0, 57.0 / 255.0, 62.0 / 255.0], // #38393e
-                    [32.0 / 255.0, 33.0 / 255.0, 37.0 / 255.0], // #202125
+                    [26.0 / 255.0, 26.0 / 255.0, 26.0 / 255.0], // #1a1a1a
+                    [12.0 / 255.0, 12.0 / 255.0, 12.0 / 255.0], // #0c0c0c (centers around #121212)
+                    diag_t,
+                )
+            } else {
+                lerp_rgb(
+                    [36.0 / 255.0, 36.0 / 255.0, 36.0 / 255.0], // #242424
+                    [18.0 / 255.0, 18.0 / 255.0, 18.0 / 255.0], // #121212
                     diag_t,
                 )
             };
             color = [bg[0], bg[1], bg[2], 1.0];
 
-            // Subtle emerald-mint ambient glow softly illuminating behind the center emblem
-            if running {
-                let gx = x - 17.0;
-                let gy = y - 16.6;
-                let gr = (gx * gx + gy * gy).sqrt() / 13.5;
-                if gr < 1.0 {
-                    let glow_a = 0.16 * (1.0 - gr) * (1.0 - gr);
-                    color = blend_over(
-                        color,
-                        [16.0 / 255.0, 185.0 / 255.0, 129.0 / 255.0, glow_a],
-                    );
-                }
-            }
-
-            // Crisp top inner titanium specular highlight (rgba(255,255,255,0.22 -> 0.05))
-            if d_box > -1.2 {
+            // Crisp top inner specular rim (neutral white)
+            if d_box > -1.1 {
                 let top_t = ((30.0 - y) / 28.0).clamp(0.0, 1.0);
-                let rim_a = lerp(0.05, 0.24, top_t);
+                let rim_a = lerp(0.04, 0.20, top_t);
                 color = blend_over(color, [1.0, 1.0, 1.0, rim_a]);
             }
 
-            // 2. Two-facet paper plane: pure-white upper wing + emerald-mint lower wing
-            let d_plane = plane.sd(x, y) - 0.45;
-            if d_plane <= 0.0 {
-                let rgb = if plane.is_lower_facet(x, y) {
-                    let wing_t = ((y - 9.0) / 16.0).clamp(0.0, 1.0);
-                    if running {
-                        lerp_rgb(
-                            [52.0 / 255.0, 211.0 / 255.0, 153.0 / 255.0], // #34d399
-                            [16.0 / 255.0, 185.0 / 255.0, 129.0 / 255.0], // #10b981
-                            wing_t,
-                        )
-                    } else {
-                        lerp_rgb(
-                            [45.0 / 255.0, 168.0 / 255.0, 126.0 / 255.0], // muted emerald-mint
-                            [22.0 / 255.0, 134.0 / 255.0, 97.0 / 255.0],
-                            wing_t,
-                        )
-                    }
+            // 2. Crisp pure-white continuous kinetic zigzag stroke
+            if zigzag.dist(x, y) <= half_stroke {
+                let stroke = if running {
+                    [1.0, 1.0, 1.0, 1.0]
                 } else {
-                    let upper_t = ((y - 9.0) / 14.0).clamp(0.0, 1.0);
-                    lerp_rgb(
-                        [1.0, 1.0, 1.0],
-                        [238.0 / 255.0, 240.0 / 255.0, 243.0 / 255.0], // #eef0f3
-                        upper_t,
-                    )
+                    [224.0 / 255.0, 224.0 / 255.0, 224.0 / 255.0, 1.0]
                 };
-                color = blend_over(color, [rgb[0], rgb[1], rgb[2], 1.0]);
+                color = blend_over(color, stroke);
             }
         }
 
-        // 3. Vibrant emerald status dot when running
+        // 3. Vibrant emerald status dot when running (zero blue)
         if running {
-            let bx = x - 25.2;
-            let by = y - 25.2;
+            let bx = x - 25.4;
+            let by = y - 25.4;
             let d_dot = (bx * bx + by * by).sqrt();
-            if d_dot <= 5.2 {
-                // Space Black charcoal cutout ring for crisp separation on light/dark taskbars
-                color = [15.0 / 255.0, 16.0 / 255.0, 19.0 / 255.0, 1.0];
-                if d_dot <= 3.7 {
-                    let dot_t = ((bx + by + 7.4) / 14.8).clamp(0.0, 1.0);
+            if d_dot <= 5.0 {
+                // Matte obsidian cutout ring for crisp separation on light/dark taskbars
+                color = [18.0 / 255.0, 18.0 / 255.0, 18.0 / 255.0, 1.0];
+                if d_dot <= 3.5 {
+                    let dot_t = ((bx + by + 7.0) / 14.0).clamp(0.0, 1.0);
                     let dot_rgb = lerp_rgb(
-                        [52.0 / 255.0, 211.0 / 255.0, 153.0 / 255.0],
-                        [16.0 / 255.0, 185.0 / 255.0, 129.0 / 255.0],
+                        [52.0 / 255.0, 211.0 / 255.0, 153.0 / 255.0], // #34d399
+                        [16.0 / 255.0, 185.0 / 255.0, 129.0 / 255.0], // #10b981
                         dot_t,
                     );
                     color = [dot_rgb[0], dot_rgb[1], dot_rgb[2], 1.0];
@@ -496,6 +564,73 @@ fn render_tray_rgba_color(running: bool) -> (Vec<u8>, u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn format_tray_speed_covers_zero_bytes_kb_mb_gb() {
+        assert_eq!(format_tray_speed(0), "0K");
+        assert_eq!(format_tray_speed(1), "1B");
+        assert_eq!(format_tray_speed(512), "512B");
+        assert_eq!(format_tray_speed(1023), "1023B");
+
+        assert_eq!(format_tray_speed(1024), "1K");
+        assert_eq!(format_tray_speed(12 * 1024), "12K");
+        assert_eq!(format_tray_speed(512 * 1024), "512K");
+        assert_eq!(format_tray_speed(1024 * 1024 - 1), "1.0M");
+
+        assert_eq!(
+            format_tray_speed((1.4_f64 * 1024.0 * 1024.0).round() as u64),
+            "1.4M"
+        );
+        assert_eq!(
+            format_tray_speed((18.5_f64 * 1024.0 * 1024.0).round() as u64),
+            "18.5M"
+        );
+        assert_eq!(format_tray_speed(128 * 1024 * 1024), "128M");
+        assert_eq!(format_tray_speed(1024 * 1024 * 1024 - 1), "1.0G");
+
+        assert_eq!(format_tray_speed(1024 * 1024 * 1024), "1.0G");
+        assert_eq!(
+            format_tray_speed((2.5_f64 * 1024.0 * 1024.0 * 1024.0).round() as u64),
+            "2.5G"
+        );
+
+        assert_eq!(format_tray_speed_pair(0, 0), "↑0K ↓0K");
+        assert_eq!(
+            format_tray_speed_pair(12 * 1024, (1.4_f64 * 1024.0 * 1024.0).round() as u64),
+            "↑12K ↓1.4M"
+        );
+        assert_eq!(
+            format_tray_speed_pair(
+                (2.3_f64 * 1024.0 * 1024.0).round() as u64,
+                (18.5_f64 * 1024.0 * 1024.0).round() as u64
+            ),
+            "↑2.3M ↓18.5M"
+        );
+    }
+
+    #[test]
+    fn speed_tracker_computes_per_second_rates_and_handles_reset() {
+        let mut tracker = SpeedTracker::new();
+        let t0 = Instant::now();
+        assert_eq!(tracker.update(t0, 1000, 2000), Some((0, 0)));
+        // Under 950ms cadence: debounced
+        assert_eq!(
+            tracker.update(t0 + Duration::from_millis(500), 5000, 10000),
+            None
+        );
+        // After 1.0s: computes exact delta per second
+        assert_eq!(
+            tracker.update(t0 + Duration::from_secs(1), 13_288, 1_470_006),
+            Some((12_288, 1_468_006))
+        );
+        // Counter wrap / proxy restart (new bytes < previous bytes) saturates safely to 0
+        assert_eq!(
+            tracker.update(t0 + Duration::from_secs(2), 100, 200),
+            Some((0, 0))
+        );
+        tracker.reset();
+        assert_eq!(tracker.current_bps(), (0, 0));
+    }
 
     #[test]
     fn retina_tray_icons_render_distinct_states() {
@@ -530,25 +665,25 @@ mod tests {
             assert_eq!(chunk[2], 0, "template B must be 0");
             running_alpha_sum += u64::from(chunk[3]);
         }
-        // Hollow outline should have significantly less alpha coverage than filled + badge dot
-        assert!(stopped_alpha_sum > 10_000);
+        // Thinner stopped zigzag should have less alpha coverage than bolder running zigzag + dot
+        assert!(stopped_alpha_sum > 15_000);
         assert!(running_alpha_sum > stopped_alpha_sum);
     }
 
     #[test]
-    fn color_tray_icons_render_distinct_states() {
+    fn color_tray_icons_render_distinct_states_with_zero_blue() {
         let (stopped, s1) = render_tray_rgba_color(false);
         let (running, s2) = render_tray_rgba_color(true);
         assert_eq!(s1, 32);
         assert_eq!(s2, 32);
         assert_ne!(stopped, running);
 
-        // Verify zero blue-dominant pixels in either state (Space Black Titanium + white/emerald only)
+        // Verify zero blue-dominant pixels in either state (matte obsidian + white + emerald only)
         for (label, buf) in [("stopped", &stopped), ("running", &running)] {
             for px in buf.chunks_exact(4) {
                 if px[3] > 16 {
                     assert!(
-                        !(px[2] > px[0].saturating_add(12) && px[2] > px[1].saturating_add(12)),
+                        !(px[2] > px[0].saturating_add(8) && px[2] > px[1].saturating_add(8)),
                         "{label} tray pixel must not be blue-dominant: rgba={px:?}"
                     );
                 }

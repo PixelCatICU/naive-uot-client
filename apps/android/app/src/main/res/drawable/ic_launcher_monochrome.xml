@@ -5,8 +5,11 @@
     android:viewportWidth="108"
     android:viewportHeight="108">
 
-    <!-- Monochrome Swift Paper-Plane Silhouette (Android 13+ Material You Themed Icon) -->
+    <!-- Monochrome Kinetic Zigzag Stroke (Android 13+ Material You Themed Icon) -->
     <path
-        android:pathData="M72.63,37.18 Q73.77,34.23 70.82,35.37 L34.79,49.31 Q30.64,50.91 34.88,52.27 L50.24,57.20 Q50.66,57.34 50.80,57.76 L55.73,73.12 Q57.09,77.36 58.69,73.21 Z"
-        android:fillColor="#FFFFFFFF" />
+        android:pathData="M75.47,63.68 L43.44,72.13 L69.66,54.70 L32.35,61.04 L72.13,40.10 L33.94,48.02 L52.42,35.87"
+        android:strokeWidth="4.1"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
 </vector>

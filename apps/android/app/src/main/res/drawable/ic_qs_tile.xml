@@ -5,8 +5,11 @@
     android:viewportWidth="24"
     android:viewportHeight="24">
 
-    <!-- Quick Settings Tile & VPN Notification Monochrome Swift Paper-Plane -->
+    <!-- Quick Settings Tile & VPN Notification Monochrome Kinetic Zigzag Stroke -->
     <path
-        android:pathData="M20.36,4.40 Q20.84,3.16 19.60,3.64 L4.39,9.52 Q2.64,10.20 4.43,10.77 L10.91,12.85 Q11.09,12.91 11.15,13.09 L13.23,19.57 Q13.80,21.36 14.48,19.61 Z"
-        android:fillColor="#FFFFFFFF" />
+        android:pathData="M20.78,15.96 L7.68,19.42 L18.41,12.29 L3.14,14.88 L19.42,6.31 L3.79,9.55 L11.35,4.58"
+        android:strokeWidth="1.85"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
 </vector>

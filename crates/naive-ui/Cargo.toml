@@ -6,8 +6,11 @@ license.workspace = true
 
 [dependencies]
 naive-core = { path = "../naive-core" }
-slint = { version = "1.9", default-features = false, features = ["compat-1-2", "std", "renderer-femtovg", "renderer-software"] }
+slint = { version = "1.9", default-features = false, features = ["compat-1-2", "std", "renderer-software"] }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+slint = { version = "1.9", default-features = false, features = ["backend-winit"] }
 
 [build-dependencies]
 slint-build = "1.9"

@@ -98,10 +98,13 @@ pub fn url_for_rule<'a>(cfg: &'a AppConfig, key: &str) -> Option<&'a str> {
         "remote_blocklist" => &cfg.rules.url_remote_blocklist,
         _ => return None,
     };
-    if u.trim().is_empty() {
+    let trimmed = u.trim();
+    if trimmed.is_empty() {
         None
+    } else if key == "chnroute6" && trimmed == crate::config::LEGACY_DEAD_CHNROUTE6_URL {
+        Some(crate::config::DEFAULT_CHNROUTE6_URL)
     } else {
-        Some(u.trim())
+        Some(trimmed)
     }
 }
 
@@ -743,4 +746,25 @@ fn format_utc_timestamp_now() -> String {
         .map(|d| d.as_secs())
         .unwrap_or(0);
     format_utc_timestamp(secs)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{DEFAULT_CHNROUTE6_URL, LEGACY_DEAD_CHNROUTE6_URL};
+
+    #[test]
+    fn url_for_rule_rewrites_legacy_dead_chnroute6_url() {
+        let mut cfg = AppConfig::default();
+        assert_eq!(url_for_rule(&cfg, "chnroute6"), Some(DEFAULT_CHNROUTE6_URL));
+
+        cfg.rules.url_chnroute6 = format!("  {LEGACY_DEAD_CHNROUTE6_URL}  ");
+        assert_eq!(url_for_rule(&cfg, "chnroute6"), Some(DEFAULT_CHNROUTE6_URL));
+
+        cfg.rules.url_chnroute6 = "https://example.com/my-chnroute6.txt".to_string();
+        assert_eq!(
+            url_for_rule(&cfg, "chnroute6"),
+            Some("https://example.com/my-chnroute6.txt")
+        );
+    }
 }

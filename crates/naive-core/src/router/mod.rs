@@ -101,6 +101,7 @@ impl RuleEngine {
         if cfg.rules.enable_adblock && cfg.dns.adblock_enabled {
             engine.block_domains.load_file(rules_dir.join("adblock.txt"));
         }
+        engine.block_domains.compact();
         let adblock_count = engine.block_domains.len();
 
         load_mixed_file(
@@ -141,6 +142,14 @@ impl RuleEngine {
                 &mut engine.proxy_ips,
             );
         }
+
+        // Compact all domain matchers into flat sorted byte arenas to minimize RAM
+        engine.server_domains.compact();
+        engine.block_domains.compact();
+        engine.direct_domains.compact();
+        engine.proxy_domains.compact();
+        engine.chinalist.compact();
+        engine.gfwlist.compact();
 
         engine.stats = RuleStats {
             chinalist_domains: engine.chinalist.len(),

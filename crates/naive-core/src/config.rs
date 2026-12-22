@@ -2,6 +2,11 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+pub const LEGACY_DEAD_CHNROUTE6_URL: &str =
+    "https://raw.githubusercontent.com/Loyalsoldier/geoip/release/text/cn-ipv6.txt";
+pub const DEFAULT_CHNROUTE6_URL: &str =
+    "https://raw.githubusercontent.com/gaoyifan/china-operator-ip/ip-lists/china6.txt";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ProxyMode {
@@ -286,6 +291,8 @@ pub struct AppConfig {
     pub naive_bin_path: String,
     #[serde(default = "default_true")]
     pub close_to_tray: bool,
+    #[serde(default = "default_true")]
+    pub show_tray_speed: bool,
     #[serde(default)]
     pub dark_theme: bool,
     #[serde(default)]
@@ -319,6 +326,7 @@ impl Default for AppConfig {
             tun_mtu: default_tun_mtu(),
             naive_bin_path: String::new(),
             close_to_tray: true,
+            show_tray_speed: true,
             dark_theme: false,
             dns: DnsConfig::default(),
             rules: RulesConfig::default(),
@@ -342,10 +350,24 @@ pub struct BackupBundle {
 }
 
 impl AppConfig {
+    /// Rewrite known-dead legacy default URLs in-place so existing saved configs heal automatically.
+    /// Returns `true` if any field was migrated.
+    pub fn migrate_legacy_defaults(&mut self) -> bool {
+        let mut migrated = false;
+        if self.rules.url_chnroute6.trim() == LEGACY_DEAD_CHNROUTE6_URL {
+            self.rules.url_chnroute6 = DEFAULT_CHNROUTE6_URL.to_string();
+            migrated = true;
+        }
+        migrated
+    }
+
     pub fn load_or_default(data_dir: &Path) -> Self {
         let p = data_dir.join("config.json");
         if let Ok(raw) = fs::read_to_string(&p) {
-            if let Ok(cfg) = serde_json::from_str::<Self>(&raw) {
+            if let Ok(mut cfg) = serde_json::from_str::<Self>(&raw) {
+                if cfg.migrate_legacy_defaults() {
+                    let _ = cfg.save(data_dir);
+                }
                 return cfg;
             }
         }
@@ -409,6 +431,7 @@ impl AppConfig {
         if bundle.config.mixed_port == 0 {
             bundle.config.mixed_port = default_mixed_port();
         }
+        bundle.config.migrate_legacy_defaults();
         fs::create_dir_all(rules_dir).map_err(|e| e.to_string())?;
         fs::write(rules_dir.join("custom_direct.txt"), &bundle.custom_direct)
             .map_err(|e| e.to_string())?;
@@ -517,11 +540,110 @@ fn default_url_chnroute() -> String {
     "https://raw.githubusercontent.com/misakaio/chnroutes2/master/chnroutes.txt".to_string()
 }
 fn default_url_chnroute6() -> String {
-    "https://raw.githubusercontent.com/Loyalsoldier/geoip/release/text/cn-ipv6.txt".to_string()
+    DEFAULT_CHNROUTE6_URL.to_string()
 }
 fn default_url_gfwlist() -> String {
     "https://raw.githubusercontent.com/Loyalsoldier/v2ray-rules-dat/release/proxy-list.txt".to_string()
 }
 fn default_url_adblock() -> String {
     "https://raw.githubusercontent.com/Loyalsoldier/v2ray-rules-dat/release/reject-list.txt".to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_test_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "naive_cfg_{tag}_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn default_chnroute6_and_show_tray_speed_are_valid() {
+        let cfg = AppConfig::default();
+        assert_eq!(cfg.rules.url_chnroute6, DEFAULT_CHNROUTE6_URL);
+        assert_eq!(
+            default_url_chnroute6(),
+            "https://raw.githubusercontent.com/gaoyifan/china-operator-ip/ip-lists/china6.txt"
+        );
+        assert!(cfg.show_tray_speed);
+
+        // Deserializing legacy JSON without `show_tray_speed` defaults to `true`.
+        let parsed: AppConfig = serde_json::from_str("{}").unwrap();
+        assert!(parsed.show_tray_speed);
+        assert_eq!(parsed.rules.url_chnroute6, DEFAULT_CHNROUTE6_URL);
+    }
+
+    #[test]
+    fn load_or_default_auto_migrates_legacy_dead_chnroute6_url() {
+        let dir = temp_test_dir("migrate_chnroute6");
+        let legacy_json = serde_json::json!({
+            "rules": {
+                "url_chnroute6": LEGACY_DEAD_CHNROUTE6_URL
+            }
+        });
+        fs::write(
+            dir.join("config.json"),
+            serde_json::to_string_pretty(&legacy_json).unwrap(),
+        )
+        .unwrap();
+
+        let loaded = AppConfig::load_or_default(&dir);
+        assert_eq!(loaded.rules.url_chnroute6, DEFAULT_CHNROUTE6_URL);
+        assert!(loaded.show_tray_speed);
+
+        // Verify migrated URL was persisted back to config.json on disk.
+        let persisted: AppConfig =
+            serde_json::from_str(&fs::read_to_string(dir.join("config.json")).unwrap()).unwrap();
+        assert_eq!(persisted.rules.url_chnroute6, DEFAULT_CHNROUTE6_URL);
+
+        // Custom user URLs must NOT be overwritten.
+        let custom_url = "https://example.com/custom-china6.txt";
+        let custom_json = serde_json::json!({
+            "rules": {
+                "url_chnroute6": custom_url
+            }
+        });
+        fs::write(
+            dir.join("config.json"),
+            serde_json::to_string_pretty(&custom_json).unwrap(),
+        )
+        .unwrap();
+        let loaded_custom = AppConfig::load_or_default(&dir);
+        assert_eq!(loaded_custom.rules.url_chnroute6, custom_url);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn import_backup_auto_migrates_legacy_dead_chnroute6_url() {
+        let dir = temp_test_dir("import_migrate_chnroute6");
+        let rules_dir = dir.join("rules");
+        let mut old_cfg = AppConfig::default();
+        old_cfg.rules.url_chnroute6 = LEGACY_DEAD_CHNROUTE6_URL.to_string();
+        let bundle = BackupBundle {
+            schema_version: 1,
+            config: old_cfg,
+            custom_direct: String::new(),
+            custom_proxy: String::new(),
+            custom_block: String::new(),
+        };
+        let imported = AppConfig::import_backup_json(
+            &serde_json::to_string(&bundle).unwrap(),
+            &dir,
+            &rules_dir,
+        )
+        .unwrap();
+        assert_eq!(imported.rules.url_chnroute6, DEFAULT_CHNROUTE6_URL);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

@@ -115,6 +115,184 @@ fn per_app_mode_to_index(mode: PerAppMode) -> i32 {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ValidatedNodeForm {
+    remark: String,
+    protocol: String,
+    server: String,
+    port: u16,
+    username: String,
+    password: String,
+    padding: bool,
+    uot_version: u8,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn validate_node_form(
+    remark_raw: &str,
+    server_raw: &str,
+    port_raw: &str,
+    protocol_raw: &str,
+    uot_raw: &str,
+    username: String,
+    password: String,
+    padding: bool,
+) -> Result<ValidatedNodeForm, &'static str> {
+    let server = server_raw.trim().to_string();
+    if server.is_empty() {
+        return Err("请填写服务器域名或 IP");
+    }
+    if server.contains("://") {
+        return Err("检测到完整链接，请切换至「链接 / JSON 批量导入」中导入");
+    }
+    if server.chars().any(char::is_whitespace) {
+        return Err("服务器地址不能包含空格");
+    }
+
+    let port_trim = port_raw.trim();
+    let port = if port_trim.is_empty() {
+        443u16
+    } else {
+        match port_trim.parse::<u16>() {
+            Ok(p) if p >= 1 => p,
+            _ => return Err("端口无效：请填写 1 ~ 65535 之间的整数"),
+        }
+    };
+
+    let proto_trim = protocol_raw.trim().to_ascii_lowercase();
+    let protocol = match proto_trim.as_str() {
+        "" | "https" => "https".to_string(),
+        "quic" => "quic".to_string(),
+        _ => return Err("协议无效：仅支持 https 或 quic"),
+    };
+
+    let uot_trim = uot_raw.trim();
+    let uot_version = if uot_trim.is_empty() {
+        2u8
+    } else {
+        match uot_trim.parse::<u8>() {
+            Ok(v) if v <= 2 => v,
+            _ => return Err("UoT 版本无效：仅支持 0（关闭）、1 或 2"),
+        }
+    };
+
+    let remark_trim = remark_raw.trim();
+    let remark = if remark_trim.is_empty() {
+        format!("{server}:{port}")
+    } else {
+        remark_trim.to_string()
+    };
+
+    Ok(ValidatedNodeForm {
+        remark,
+        protocol,
+        server,
+        port,
+        username,
+        password,
+        padding,
+        uot_version,
+    })
+}
+
+/// Inserts a new node or updates an existing node in-place inside `cfg.nodes`.
+/// Returns `(node_id, was_edit)`.
+fn upsert_node_in_config(
+    cfg: &mut naive_core::config::AppConfig,
+    editing_id: Option<&str>,
+    form: ValidatedNodeForm,
+) -> Result<(String, bool), &'static str> {
+    if let Some(target_id) = editing_id.filter(|s| !s.is_empty()) {
+        let Some(existing) = cfg.nodes.iter_mut().find(|n| n.id == target_id) else {
+            return Err("未找到要编辑的节点（可能已被删除）");
+        };
+        existing.remark = form.remark;
+        existing.protocol = form.protocol;
+        existing.server = form.server;
+        existing.port = form.port;
+        existing.username = form.username;
+        existing.password = form.password;
+        existing.padding = form.padding;
+        existing.uot_version = form.uot_version;
+        return Ok((existing.id.clone(), true));
+    }
+
+    let node = NodeConfig {
+        id: generate_node_id(0),
+        remark: form.remark,
+        protocol: form.protocol,
+        server: form.server,
+        port: form.port,
+        username: form.username,
+        password: form.password,
+        padding: form.padding,
+        uot_version: form.uot_version,
+        insecure_concurrency: 1,
+        extra_headers: String::new(),
+        host_resolver_ip: String::new(),
+        no_post_quantum: false,
+    };
+    let id = node.id.clone();
+    if cfg.active_node_id.is_empty() {
+        cfg.active_node_id = id.clone();
+    }
+    cfg.nodes.push(node);
+    Ok((id, false))
+}
+
+fn reset_node_form(win: &MainWindow) {
+    win.set_editing_node_id("".into());
+    win.set_form_remark("".into());
+    win.set_form_server("".into());
+    win.set_form_port("443".into());
+    win.set_form_username("".into());
+    win.set_form_password("".into());
+    win.set_form_protocol("https".into());
+    win.set_form_protocol_idx(0);
+    win.set_form_uot("2".into());
+    win.set_form_uot_idx(0);
+    win.set_form_padding(true);
+    win.set_show_add_drawer(false);
+}
+
+fn populate_node_form_for_edit(win: &MainWindow, node: &NodeConfig) {
+    let proto = if node.protocol.eq_ignore_ascii_case("quic") {
+        "quic"
+    } else {
+        "https"
+    };
+    let proto_idx = if proto == "quic" { 1 } else { 0 };
+    let (uot_str, uot_idx) = match node.uot_version {
+        1 => ("1", 1),
+        0 => ("0", 2),
+        _ => ("2", 0),
+    };
+    win.set_form_remark(node.remark.clone().into());
+    win.set_form_server(node.server.clone().into());
+    win.set_form_port(node.port.to_string().into());
+    win.set_form_username(node.username.clone().into());
+    win.set_form_password(node.password.clone().into());
+    win.set_form_protocol(proto.into());
+    win.set_form_protocol_idx(proto_idx);
+    win.set_form_uot(uot_str.into());
+    win.set_form_uot_idx(uot_idx);
+    win.set_form_padding(node.padding);
+    win.set_editing_node_id(node.id.clone().into());
+    win.set_add_drawer_mode(1);
+    win.set_show_add_drawer(true);
+    win.set_qr_visible(false);
+}
+
+fn cleanup_ui_after_node_delete(win: &MainWindow, deleted_id: &str) {
+    if win.get_selected_detail_id().as_str() == deleted_id {
+        win.set_selected_detail_id("".into());
+    }
+    if win.get_editing_node_id().as_str() == deleted_id {
+        reset_node_form(win);
+    }
+    win.set_qr_visible(false);
+}
+
 /// Platform-specific hooks implemented separately by Desktop (macOS/Win/Linux) and Android.
 pub trait PlatformBridge: Send + Sync + 'static {
     fn is_android(&self) -> bool;
@@ -384,104 +562,129 @@ pub fn build_main_window(
         });
     }
 
-    // 5. Add manual node (with strict validation)
+    // 5. Add or Edit manual node (with strict validation + in-place update preserving advanced fields)
     {
         let w = win.as_weak();
         let c = ctrl.clone();
+        let b = bridge.clone();
+        let tg = toggling.clone();
         win.on_add_manual_node(move || {
             let Some(win) = w.upgrade() else { return };
-            let server = win.get_form_server().trim().to_string();
-            if server.is_empty() {
-                win.set_toast_message("请填写服务器域名或 IP".into());
-                return;
-            }
-            if server.contains("://") {
-                win.set_toast_message("检测到完整链接，请切换至「链接 / JSON 批量导入」中导入".into());
-                return;
-            }
-            if server.chars().any(char::is_whitespace) {
-                win.set_toast_message("服务器地址不能包含空格".into());
-                return;
-            }
-
-            let port_raw = win.get_form_port().trim().to_string();
-            let port = if port_raw.is_empty() {
-                443u16
-            } else {
-                match port_raw.parse::<u16>() {
-                    Ok(p) if p >= 1 => p,
-                    _ => {
-                        win.set_toast_message("端口无效：请填写 1 ~ 65535 之间的整数".into());
-                        return;
-                    }
-                }
-            };
-
-            let proto_raw = win.get_form_protocol().trim().to_ascii_lowercase();
-            let proto = match proto_raw.as_str() {
-                "" | "https" => "https".to_string(),
-                "quic" => "quic".to_string(),
-                _ => {
-                    win.set_toast_message("协议无效：仅支持 https 或 quic".into());
+            let form = match validate_node_form(
+                win.get_form_remark().as_str(),
+                win.get_form_server().as_str(),
+                win.get_form_port().as_str(),
+                win.get_form_protocol().as_str(),
+                win.get_form_uot().as_str(),
+                win.get_form_username().to_string(),
+                win.get_form_password().to_string(),
+                win.get_form_padding(),
+            ) {
+                Ok(v) => v,
+                Err(msg) => {
+                    win.set_toast_message(msg.into());
                     return;
                 }
             };
 
-            let uot_raw = win.get_form_uot().trim().to_string();
-            let uot = if uot_raw.is_empty() {
-                2u8
+            let editing_id = win.get_editing_node_id().trim().to_string();
+            let editing_opt = if editing_id.is_empty() {
+                None
             } else {
-                match uot_raw.parse::<u8>() {
-                    Ok(v) if v <= 2 => v,
-                    _ => {
-                        win.set_toast_message("UoT 版本无效：仅支持 0（关闭）、1 或 2".into());
-                        return;
-                    }
-                }
+                Some(editing_id.as_str())
             };
 
-            let remark = {
-                let r = win.get_form_remark().trim().to_string();
-                if r.is_empty() {
-                    format!("{server}:{port}")
-                } else {
-                    r
-                }
-            };
-            let node = NodeConfig {
-                id: generate_node_id(0),
-                remark,
-                protocol: proto,
-                server,
-                port,
-                username: win.get_form_username().to_string(),
-                password: win.get_form_password().to_string(),
-                padding: win.get_form_padding(),
-                uot_version: uot,
-                insecure_concurrency: 1,
-                extra_headers: String::new(),
-                host_resolver_ip: String::new(),
-                no_post_quantum: false,
-            };
-            let id = node.id.clone();
-            if let Err(e) = c.update_config(|cfg| {
-                if cfg.active_node_id.is_empty() {
-                    cfg.active_node_id = id;
-                }
-                cfg.nodes.push(node);
-            }) {
+            let mut upsert_res: Result<(String, bool), &'static str> = Err("未保存");
+            let save_res = c.update_config(|cfg| {
+                upsert_res = upsert_node_in_config(cfg, editing_opt, form.clone());
+            });
+            if let Err(e) = save_res {
                 win.set_toast_message(format!("保存节点失败：{e}").into());
                 return;
             }
-            win.set_form_remark("".into());
-            win.set_form_server("".into());
-            win.set_form_port("443".into());
-            win.set_form_username("".into());
-            win.set_form_password("".into());
-            win.set_show_add_drawer(false);
+            let (saved_id, was_edit) = match upsert_res {
+                Ok(v) => v,
+                Err(msg) => {
+                    reset_node_form(&win);
+                    sync_static_ui(&win, &c);
+                    sync_live_ui(&win, &c);
+                    win.set_toast_message(msg.into());
+                    return;
+                }
+            };
+
+            if was_edit {
+                if let Ok(mut map) = latency_cache().lock() {
+                    map.remove(&saved_id);
+                }
+            }
+
+            reset_node_form(&win);
             sync_static_ui(&win, &c);
             sync_live_ui(&win, &c);
-            win.set_toast_message("节点已保存！".into());
+
+            if was_edit {
+                let is_active = c.config().active_node_id == saved_id;
+                if is_active && c.is_running_sync() {
+                    if b.is_android() {
+                        win.set_toast_message(
+                            "节点修改已保存；当前节点正在运行，请关闭并重新开启总开关以应用新配置。"
+                                .into(),
+                        );
+                    } else if !tg.swap(true, Ordering::AcqRel) {
+                        win.set_toast_message("节点修改已保存，正在自动重启代理生效...".into());
+                        let w2 = w.clone();
+                        let c2 = c.clone();
+                        let b2 = b.clone();
+                        let tg2 = tg.clone();
+                        std::thread::spawn(move || {
+                            let _guard = AtomicResetGuard(tg2);
+                            b2.stop_proxy(c2.clone());
+                            let msg = match b2.start_proxy(c2.clone()) {
+                                Ok(()) => "节点修改已保存并自动重启代理生效！".to_string(),
+                                Err(e) => format!("节点修改已保存，但自动重启失败：{e}"),
+                            };
+                            let _ = slint::invoke_from_event_loop(move || {
+                                if let Some(win) = w2.upgrade() {
+                                    sync_live_ui(&win, &c2);
+                                    win.set_toast_message(msg.into());
+                                }
+                            });
+                        });
+                    } else {
+                        win.set_toast_message("节点修改已保存（重启总开关后生效）。".into());
+                    }
+                } else {
+                    win.set_toast_message("节点修改已保存！".into());
+                }
+            } else {
+                win.set_toast_message("节点已保存！".into());
+            }
+        });
+    }
+
+    // 5b. Open edit-node drawer pre-populated with existing NodeConfig
+    {
+        let w = win.as_weak();
+        let c = ctrl.clone();
+        win.on_edit_node(move |id| {
+            let Some(win) = w.upgrade() else { return };
+            let cfg = c.config();
+            let Some(node) = cfg.nodes.iter().find(|n| n.id == id.as_str()) else {
+                win.set_toast_message("未找到该节点，无法编辑".into());
+                return;
+            };
+            populate_node_form_for_edit(&win, node);
+        });
+    }
+
+    // 5c. Cancel editing node & reset form
+    {
+        let w = win.as_weak();
+        win.on_cancel_edit_node(move || {
+            if let Some(win) = w.upgrade() {
+                reset_node_form(&win);
+            }
         });
     }
 
@@ -690,10 +893,7 @@ pub fn build_main_window(
                 map.remove(&id_s);
             }
             if let Some(win) = w.upgrade() {
-                if win.get_selected_detail_id().as_str() == id_s {
-                    win.set_selected_detail_id("".into());
-                }
-                win.set_qr_visible(false);
+                cleanup_ui_after_node_delete(&win, &id_s);
                 sync_static_ui(&win, &c);
                 sync_live_ui(&win, &c);
                 if was_active && c.is_running_sync() {
@@ -778,6 +978,7 @@ pub fn build_main_window(
                 cfg.dns.adblock_enabled = win.get_opt_adblock_dns();
                 cfg.allow_lan = win.get_opt_allow_lan();
                 cfg.close_to_tray = win.get_opt_close_to_tray();
+                cfg.show_tray_speed = win.get_opt_show_tray_speed();
                 cfg.mixed_port = mixed_port;
                 cfg.dns.cn_servers = cn_servers;
                 cfg.dns.remote_servers = remote_servers;
@@ -805,6 +1006,33 @@ pub fn build_main_window(
                 );
             } else {
                 win.set_toast_message("设置已保存！".into());
+            }
+        });
+    }
+    // 9b. Instant status-bar live speed display toggle
+    {
+        let w = win.as_weak();
+        let c = ctrl.clone();
+        win.on_toggle_tray_speed(move |enabled| {
+            let Some(win) = w.upgrade() else { return };
+            match c.update_config(|cfg| {
+                cfg.show_tray_speed = enabled;
+            }) {
+                Ok(_) => {
+                    win.set_opt_show_tray_speed(enabled);
+                    win.set_toast_message(
+                        if enabled {
+                            "已开启状态栏实时网速显示。"
+                        } else {
+                            "已关闭状态栏实时网速显示。"
+                        }
+                        .into(),
+                    );
+                }
+                Err(e) => {
+                    win.set_opt_show_tray_speed(c.config().show_tray_speed);
+                    win.set_toast_message(format!("保存状态栏网速设置失败：{e}").into());
+                }
             }
         });
     }
@@ -844,6 +1072,9 @@ pub fn build_main_window(
                         map.clear();
                     }
                     win.set_selected_detail_id("".into());
+                    if !win.get_editing_node_id().is_empty() {
+                        reset_node_form(&win);
+                    }
                     c.reload_rules_live();
                     sync_static_ui(&win, &c);
                     sync_live_ui(&win, &c);
@@ -1316,6 +1547,7 @@ pub fn sync_static_ui(win: &MainWindow, ctrl: &EngineController) {
     win.set_opt_adblock_dns(cfg.dns.adblock_enabled);
     win.set_opt_allow_lan(cfg.allow_lan);
     win.set_opt_close_to_tray(cfg.close_to_tray);
+    win.set_opt_show_tray_speed(cfg.show_tray_speed);
     win.set_opt_mixed_port(cfg.mixed_port.to_string().into());
     win.set_opt_cn_dns(cfg.dns.cn_servers.join(" ").into());
     win.set_opt_remote_dns(cfg.dns.remote_servers.join(" ").into());
@@ -1357,10 +1589,14 @@ pub fn sync_static_ui(win: &MainWindow, ctrl: &EngineController) {
 
 pub fn sync_live_ui(win: &MainWindow, ctrl: &EngineController) {
     let snap = ctrl.snapshot();
-    let live_mode = ctrl.config().routing_mode;
+    let live_cfg = ctrl.config();
+    let live_mode = live_cfg.routing_mode;
     if win.get_routing_mode().as_str() != live_mode.as_str() {
         win.set_routing_mode(live_mode.as_str().into());
         win.set_routing_mode_idx(routing_mode_to_index(live_mode));
+    }
+    if win.get_opt_show_tray_speed() != live_cfg.show_tray_speed {
+        win.set_opt_show_tray_speed(live_cfg.show_tray_speed);
     }
     win.set_proxy_running(snap.running);
     win.set_naive_running(snap.naive_running);
@@ -1485,6 +1721,133 @@ mod tests {
 
         let sys = format_logs_for_tab(&store, 4);
         assert!(sys.contains("chinalist"));
+    }
+
+    #[test]
+    fn test_edit_node_in_place_preserves_id_order_and_advanced_fields() {
+        let mut cfg = naive_core::config::AppConfig {
+            nodes: vec![
+                NodeConfig {
+                    id: "node-1".to_string(),
+                    remark: "HK-01".to_string(),
+                    protocol: "https".to_string(),
+                    server: "hk01.example.com".to_string(),
+                    port: 443,
+                    username: "u1".to_string(),
+                    password: "p1".to_string(),
+                    padding: true,
+                    uot_version: 2,
+                    insecure_concurrency: 1,
+                    extra_headers: String::new(),
+                    host_resolver_ip: String::new(),
+                    no_post_quantum: false,
+                },
+                NodeConfig {
+                    id: "node-2".to_string(),
+                    remark: "JP-02".to_string(),
+                    protocol: "https".to_string(),
+                    server: "jp02.example.com".to_string(),
+                    port: 443,
+                    username: "u2".to_string(),
+                    password: "p2".to_string(),
+                    padding: true,
+                    uot_version: 2,
+                    insecure_concurrency: 4,
+                    extra_headers: "X-Custom: secret-token".to_string(),
+                    host_resolver_ip: "203.0.113.10".to_string(),
+                    no_post_quantum: true,
+                },
+                NodeConfig {
+                    id: "node-3".to_string(),
+                    remark: "SG-03".to_string(),
+                    protocol: "quic".to_string(),
+                    server: "sg03.example.com".to_string(),
+                    port: 8443,
+                    username: "u3".to_string(),
+                    password: "p3".to_string(),
+                    padding: false,
+                    uot_version: 1,
+                    insecure_concurrency: 1,
+                    extra_headers: String::new(),
+                    host_resolver_ip: String::new(),
+                    no_post_quantum: false,
+                },
+            ],
+            active_node_id: "node-2".to_string(),
+            backup_node_id: "node-3".to_string(),
+            ..Default::default()
+        };
+
+        // Validate input errors first
+        assert!(validate_node_form("", "", "443", "https", "2", "".into(), "".into(), true).is_err());
+        assert!(validate_node_form(
+            "",
+            "naive+https://a:b@host:443",
+            "443",
+            "https",
+            "2",
+            "".into(),
+            "".into(),
+            true
+        )
+        .is_err());
+        assert!(validate_node_form("", "jp02.example.com", "0", "https", "2", "".into(), "".into(), true).is_err());
+        assert!(validate_node_form("", "jp02.example.com", "443", "http", "2", "".into(), "".into(), true).is_err());
+        assert!(validate_node_form("", "jp02.example.com", "443", "https", "3", "".into(), "".into(), true).is_err());
+
+        // Edit node-2 in-place
+        let form = validate_node_form(
+            "JP-Tokyo-Edited",
+            "jp02-new.example.com",
+            "8443",
+            "quic",
+            "1",
+            "new-user".to_string(),
+            "new-pass".to_string(),
+            false,
+        )
+        .expect("valid edit form");
+
+        let (saved_id, was_edit) =
+            upsert_node_in_config(&mut cfg, Some("node-2"), form).expect("in-place edit succeeds");
+        assert_eq!(saved_id, "node-2");
+        assert!(was_edit);
+
+        // Order, active_node_id, backup_node_id preserved
+        let ids: Vec<&str> = cfg.nodes.iter().map(|n| n.id.as_str()).collect();
+        assert_eq!(ids, vec!["node-1", "node-2", "node-3"]);
+        assert_eq!(cfg.active_node_id, "node-2");
+        assert_eq!(cfg.backup_node_id, "node-3");
+
+        // Edited fields updated, untouched advanced fields preserved 100%
+        let edited = &cfg.nodes[1];
+        assert_eq!(edited.id, "node-2");
+        assert_eq!(edited.remark, "JP-Tokyo-Edited");
+        assert_eq!(edited.server, "jp02-new.example.com");
+        assert_eq!(edited.port, 8443);
+        assert_eq!(edited.protocol, "quic");
+        assert_eq!(edited.uot_version, 1);
+        assert_eq!(edited.username, "new-user");
+        assert_eq!(edited.password, "new-pass");
+        assert!(!edited.padding);
+        assert_eq!(edited.insecure_concurrency, 4);
+        assert_eq!(edited.extra_headers, "X-Custom: secret-token");
+        assert_eq!(edited.host_resolver_ip, "203.0.113.10");
+        assert!(edited.no_post_quantum);
+
+        // Editing a missing (deleted) node returns an error cleanly
+        let missing_form = validate_node_form(
+            "Ghost",
+            "ghost.example.com",
+            "443",
+            "https",
+            "2",
+            "".into(),
+            "".into(),
+            true,
+        )
+        .unwrap();
+        assert!(upsert_node_in_config(&mut cfg, Some("deleted-id"), missing_form).is_err());
     }
 
     #[test]
@@ -1670,13 +2033,13 @@ mod tests {
             if expect_dark {
                 assert!(
                     buf.iter()
-                        .any(|p| p.r >= 24 && p.r <= 48 && p.g >= 24 && p.g <= 48),
-                    "rendered dark frame {name} should use macOS graphite dark palette"
+                        .any(|p| p.r >= 12 && p.r <= 36 && p.g >= 12 && p.g <= 36),
+                    "rendered dark frame {name} should use libraries.dev obsidian studio dark palette"
                 );
             } else {
                 assert!(
-                    buf.iter().any(|p| p.r >= 235 && p.g >= 235 && p.b >= 235),
-                    "rendered light frame {name} should use macOS light palette"
+                    buf.iter().any(|p| p.r >= 245 && p.g >= 245 && p.b >= 245),
+                    "rendered light frame {name} should use libraries.dev paper light palette"
                 );
             }
             if let Some(ref dir) = dump_dir {
@@ -1691,20 +2054,66 @@ mod tests {
             }
         };
 
-        // Desktop 720x540 — macOS Light Mode (all 4 tabs + manual add drawer)
+        // Verify populate_node_form_for_edit + delete-while-editing cleanup on MainWindow
+        let sample_edit_node = NodeConfig {
+            id: "n2".to_string(),
+            remark: "JP-Tokyo-QUIC".to_string(),
+            protocol: "quic".to_string(),
+            server: "jp02.example.com".to_string(),
+            port: 8443,
+            username: "studio-user".to_string(),
+            password: "studio-password".to_string(),
+            padding: false,
+            uot_version: 1,
+            insecure_concurrency: 2,
+            extra_headers: "X-Test: 1".to_string(),
+            host_resolver_ip: String::new(),
+            no_post_quantum: false,
+        };
+        win.set_qr_visible(true);
+        win.set_selected_detail_id("n2".into());
+        populate_node_form_for_edit(&win, &sample_edit_node);
+        assert_eq!(win.get_editing_node_id().as_str(), "n2");
+        assert_eq!(win.get_form_remark().as_str(), "JP-Tokyo-QUIC");
+        assert_eq!(win.get_form_server().as_str(), "jp02.example.com");
+        assert_eq!(win.get_form_port().as_str(), "8443");
+        assert_eq!(win.get_form_protocol().as_str(), "quic");
+        assert_eq!(win.get_form_protocol_idx(), 1);
+        assert_eq!(win.get_form_uot().as_str(), "1");
+        assert_eq!(win.get_form_uot_idx(), 1);
+        assert!(!win.get_form_padding());
+        assert!(win.get_show_add_drawer());
+        assert_eq!(win.get_add_drawer_mode(), 1);
+        assert!(!win.get_qr_visible());
+
+        // Deleting a DIFFERENT node keeps editing state intact
+        cleanup_ui_after_node_delete(&win, "n3");
+        assert_eq!(win.get_editing_node_id().as_str(), "n2");
+        assert!(win.get_show_add_drawer());
+
+        // Deleting the node currently being edited clears editing_node_id, resets form & closes drawer
+        cleanup_ui_after_node_delete(&win, "n2");
+        assert_eq!(win.get_editing_node_id().as_str(), "");
+        assert_eq!(win.get_selected_detail_id().as_str(), "");
+        assert_eq!(win.get_form_server().as_str(), "");
+        assert_eq!(win.get_form_port().as_str(), "443");
+        assert!(!win.get_show_add_drawer());
+
+        // Desktop 720x540 — libraries.dev Light Studio Mode (Home + Edit Drawer + Config + Data + Settings)
         win.set_is_android(false);
+        win.set_opt_show_tray_speed(true);
         win.set_theme_mode(1);
         assert!(!win.get_is_dark());
         win.set_active_tab(0);
-        win.set_selected_detail_id("".into());
+        win.set_selected_detail_id("n1".into());
         win.set_show_add_drawer(false);
         render_shot("desktop_light_720_tab0_home", 720, 540, false);
 
-        win.set_show_add_drawer(true);
-        win.set_add_drawer_mode(1);
-        render_shot("desktop_light_720_tab0_drawer", 720, 540, false);
+        win.set_selected_detail_id("".into());
+        populate_node_form_for_edit(&win, &sample_edit_node);
+        render_shot("desktop_light_720_tab0_edit_drawer", 720, 540, false);
+        reset_node_form(&win);
 
-        win.set_show_add_drawer(false);
         win.set_active_tab(1);
         render_shot("desktop_light_720_tab1_config", 720, 540, false);
 
@@ -1715,8 +2124,9 @@ mod tests {
         win.set_update_section_open(false);
         win.set_backup_section_open(false);
         render_shot("desktop_light_720_tab3_settings", 720, 540, false);
+        render_shot("desktop_light_720_tab3_settings_full", 720, 1020, false);
 
-        // Desktop 720x540 — macOS Dark Mode (all 4 tabs + manual add drawer)
+        // Desktop 720x540 — libraries.dev Dark Studio Mode (Home + Edit Drawer + Config + Data + Settings)
         win.set_theme_mode(2);
         assert!(win.get_is_dark());
         win.set_active_tab(0);
@@ -1725,11 +2135,10 @@ mod tests {
         render_shot("desktop_dark_720_tab0_home", 720, 540, true);
 
         win.set_selected_detail_id("".into());
-        win.set_show_add_drawer(true);
-        win.set_add_drawer_mode(1);
-        render_shot("desktop_dark_720_tab0_drawer", 720, 540, true);
+        populate_node_form_for_edit(&win, &sample_edit_node);
+        render_shot("desktop_dark_720_tab0_edit_drawer", 720, 540, true);
+        reset_node_form(&win);
 
-        win.set_show_add_drawer(false);
         win.set_active_tab(1);
         render_shot("desktop_dark_720_tab1_config", 720, 540, true);
 
@@ -1740,8 +2149,9 @@ mod tests {
         win.set_update_section_open(false);
         win.set_backup_section_open(false);
         render_shot("desktop_dark_720_tab3_settings", 720, 540, true);
+        render_shot("desktop_dark_720_tab3_settings_full", 720, 1020, true);
 
-        // Mobile 360x680 (Android compact mode) — Light (all 4 tabs + drawer) & Dark Home
+        // Mobile 360x680 (Android compact mode) — Light & Dark
         win.set_is_android(true);
         win.set_theme_mode(1);
         win.set_active_tab(0);
@@ -1750,11 +2160,10 @@ mod tests {
         render_shot("mobile_light_360_tab0_home", 360, 680, false);
 
         win.set_selected_detail_id("".into());
-        win.set_show_add_drawer(true);
-        win.set_add_drawer_mode(1);
-        render_shot("mobile_light_360_tab0_drawer", 360, 680, false);
+        populate_node_form_for_edit(&win, &sample_edit_node);
+        render_shot("mobile_light_360_tab0_edit_drawer", 360, 680, false);
+        reset_node_form(&win);
 
-        win.set_show_add_drawer(false);
         win.set_active_tab(1);
         render_shot("mobile_light_360_tab1_config", 360, 680, false);
 

@@ -7,13 +7,81 @@ mod tun_desktop;
 use naive_core::config::{default_data_dir, ProxyMode, RoutingMode};
 use naive_core::controller::EngineController;
 use naive_core::log_buf::LogCategory;
-use naive_ui::{build_main_window, sync_live_ui, PlatformBridge};
+use naive_ui::{build_main_window, sync_live_ui, sync_static_ui, MainWindow, PlatformBridge};
 use slint::{CloseRequestResponse, ComponentHandle};
+use std::cell::{Cell, RefCell};
 use std::future::Future;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tun_desktop::{open_desktop_tun, DesktopTunGuard};
+
+type GuiSlot = Rc<RefCell<Option<(MainWindow, slint::Timer)>>>;
+
+thread_local! {
+    /// Main-thread handle to the active GUI window & live refresh timer, enabling
+    /// `slint::invoke_from_event_loop` callbacks to safely drop or update the window
+    /// without requiring `MainWindow` to be `Send`.
+    static MAIN_GUI_SLOT: RefCell<Option<GuiSlot>> = const { RefCell::new(None) };
+}
+
+static GUI_GENERATION: AtomicU64 = AtomicU64::new(0);
+
+/// Show existing GUI window or lazily recreate `(MainWindow, slint::Timer)` after close-to-tray destruction.
+fn open_or_show_main_window(
+    gui_slot: &GuiSlot,
+    ctrl: &Arc<EngineController>,
+    rt: &Arc<tokio::runtime::Runtime>,
+    bridge: &Arc<DesktopBridge>,
+    has_tray: &Rc<Cell<bool>>,
+) -> Result<(), slint::PlatformError> {
+    if let Some((ref win, _)) = *gui_slot.borrow() {
+        sync_live_ui(win, ctrl);
+        let _ = win.show();
+        return Ok(());
+    }
+
+    let (win, live_timer) = build_main_window(ctrl.clone(), rt.clone(), bridge.clone())?;
+    let my_gen = GUI_GENERATION.fetch_add(1, Ordering::AcqRel) + 1;
+
+    // Close-to-tray behavior: when close_to_tray is enabled AND tray exists, hide the window
+    // and destroy `(MainWindow, live_timer)` on the next event-loop tick to free Slint's widget
+    // tree, software framebuffer, and UI timer while keeping the proxy & tray running cleanly.
+    {
+        let c = ctrl.clone();
+        let b = bridge.clone();
+        let ht = has_tray.clone();
+        win.window().on_close_requested(move || {
+            if c.config().close_to_tray && ht.get() {
+                let _ = slint::invoke_from_event_loop(move || {
+                    if GUI_GENERATION.load(Ordering::Acquire) != my_gen {
+                        return;
+                    }
+                    MAIN_GUI_SLOT.with(|cell| {
+                        if let Some(slot) = cell.borrow().as_ref() {
+                            if let Some((w, timer)) = slot.borrow_mut().take() {
+                                timer.stop();
+                                let _ = w.hide();
+                                drop(timer);
+                                drop(w);
+                            }
+                        }
+                    });
+                });
+                CloseRequestResponse::HideWindow
+            } else {
+                b.stop_proxy(c.clone());
+                let _ = slint::quit_event_loop();
+                CloseRequestResponse::HideWindow
+            }
+        });
+    }
+
+    let _ = win.show();
+    *gui_slot.borrow_mut() = Some((win, live_timer));
+    Ok(())
+}
 
 struct DesktopBridge {
     rt: Arc<tokio::runtime::Runtime>,
@@ -155,46 +223,44 @@ fn main() {
 
     spawn_signal_cleanup(&rt, ctrl.clone(), bridge.clone());
 
-    let (win, _live_timer) =
-        build_main_window(ctrl.clone(), rt.clone(), bridge.clone()).expect("build Slint MainWindow");
+    let gui_slot: GuiSlot = Rc::new(RefCell::new(None));
+    MAIN_GUI_SLOT.with(|cell| {
+        *cell.borrow_mut() = Some(gui_slot.clone());
+    });
+    let has_tray = Rc::new(Cell::new(false));
+
+    // Build MainWindow first so Slint/winit initializes AppKit/Win32/GTK before creating the OS tray.
+    open_or_show_main_window(&gui_slot, &ctrl, &rt, &bridge, &has_tray)
+        .expect("build Slint MainWindow");
 
     // Native System Tray & menu event polling
-    let tray_opt = tray::create_system_tray(ctrl.config().routing_mode).ok();
-    let has_tray = tray_opt.is_some();
-
-    // Close-to-tray behavior: hides GUI window only when close_to_tray is enabled AND tray exists;
-    // otherwise stops proxy and cleanly quits the Slint event loop.
-    {
-        let c = ctrl.clone();
-        let b = bridge.clone();
-        win.window().on_close_requested(move || {
-            if c.config().close_to_tray && has_tray {
-                CloseRequestResponse::HideWindow
-            } else {
-                b.stop_proxy(c.clone());
-                let _ = slint::quit_event_loop();
-                CloseRequestResponse::HideWindow
-            }
-        });
-    }
+    let init_cfg = ctrl.config();
+    let tray_opt = tray::create_system_tray(init_cfg.routing_mode, init_cfg.show_tray_speed).ok();
+    has_tray.set(tray_opt.is_some());
 
     let tray_timer = slint::Timer::default();
     if let Some(t) = tray_opt {
-        let w = win.as_weak();
+        let gui = gui_slot.clone();
+        let ht = has_tray.clone();
         let c = ctrl.clone();
         let b = bridge.clone();
         let r = rt.clone();
         tray_timer.start(slint::TimerMode::Repeated, Duration::from_millis(120), move || {
-            t.sync_state(c.is_running_sync(), c.config().routing_mode);
+            let (running, bytes_up, bytes_down) = c.traffic_counters_sync();
+            let cfg_now = c.config();
+            t.sync_state(
+                running,
+                cfg_now.routing_mode,
+                cfg_now.show_tray_speed,
+                bytes_up,
+                bytes_down,
+            );
             while let Some(ev) = tray::try_recv_menu_event() {
                 if ev.id == t.id_show {
-                    if let Some(win) = w.upgrade() {
-                        let _ = win.show();
-                    }
+                    let _ = open_or_show_main_window(&gui, &c, &r, &b, &ht);
                 } else if ev.id == t.id_toggle {
                     let c2 = c.clone();
                     let b2 = b.clone();
-                    let w2 = w.clone();
                     r.spawn_blocking(move || {
                         let msg = if c2.is_running_sync() {
                             b2.stop_proxy(c2.clone());
@@ -206,12 +272,47 @@ fn main() {
                             }
                         };
                         let _ = slint::invoke_from_event_loop(move || {
-                            if let Some(win) = w2.upgrade() {
-                                win.set_toast_message(msg.into());
-                                sync_live_ui(&win, &c2);
-                            }
+                            MAIN_GUI_SLOT.with(|cell| {
+                                if let Some(slot) = cell.borrow().as_ref() {
+                                    if let Some((ref win, _)) = *slot.borrow() {
+                                        win.set_toast_message(msg.into());
+                                        sync_live_ui(win, &c2);
+                                    }
+                                }
+                            });
                         });
                     });
+                } else if ev.id == t.id_toggle_speed {
+                    let next_show = !c.config().show_tray_speed;
+                    match c.update_config(|cfg| cfg.show_tray_speed = next_show) {
+                        Ok(updated) => {
+                            let (running, bytes_up, bytes_down) = c.traffic_counters_sync();
+                            t.sync_state(
+                                running,
+                                updated.routing_mode,
+                                updated.show_tray_speed,
+                                bytes_up,
+                                bytes_down,
+                            );
+                            if let Some((ref win, _)) = *gui.borrow() {
+                                sync_static_ui(win, &c);
+                                win.set_toast_message(
+                                    if updated.show_tray_speed {
+                                        "已开启状态栏实时网速显示"
+                                    } else {
+                                        "已关闭状态栏实时网速显示"
+                                    }
+                                    .into(),
+                                );
+                            }
+                        }
+                        Err(e) => {
+                            t.sync_speed_checkbox(c.config().show_tray_speed);
+                            if let Some((ref win, _)) = *gui.borrow() {
+                                win.set_toast_message(format!("保存状态栏网速设置失败：{e}").into());
+                            }
+                        }
+                    }
                 } else if ev.id == t.id_bypass_cn
                     || ev.id == t.id_global
                     || ev.id == t.id_proxy_foreign
@@ -224,8 +325,10 @@ fn main() {
                         RoutingMode::BypassCn
                     };
                     if c.set_routing_mode_live(mode).is_ok() {
-                        t.sync_state(c.is_running_sync(), mode);
-                        if let Some(win) = w.upgrade() {
+                        let (running, bytes_up, bytes_down) = c.traffic_counters_sync();
+                        let show_speed = c.config().show_tray_speed;
+                        t.sync_state(running, mode, show_speed, bytes_up, bytes_down);
+                        if let Some((ref win, _)) = *gui.borrow() {
                             win.set_routing_mode(mode.as_str().into());
                             win.set_toast_message(
                                 format!("已通过托盘切换分流模式：{}", mode.as_str()).into(),
@@ -240,7 +343,14 @@ fn main() {
         });
     }
 
-    let _ = win.show();
     let _ = slint::run_event_loop_until_quit();
+    tray_timer.stop();
+    if let Some((w, timer)) = gui_slot.borrow_mut().take() {
+        timer.stop();
+        let _ = w.hide();
+    }
+    MAIN_GUI_SLOT.with(|cell| {
+        *cell.borrow_mut() = None;
+    });
     bridge.stop_proxy(ctrl);
 }

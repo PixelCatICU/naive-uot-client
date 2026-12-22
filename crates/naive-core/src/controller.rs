@@ -344,6 +344,20 @@ impl EngineController {
         self.session.lock().unwrap().is_some()
     }
 
+    /// Cheaply read `(running, tx_bytes, rx_bytes)` without cloning config or probing child status.
+    pub fn traffic_counters_sync(&self) -> (bool, u64, u64) {
+        let guard = self.session.lock().unwrap();
+        if let Some(ref sess) = *guard {
+            (
+                true,
+                sess.ctx.stats.tx_bytes.load(Ordering::Relaxed),
+                sess.ctx.stats.rx_bytes.load(Ordering::Relaxed),
+            )
+        } else {
+            (false, 0, 0)
+        }
+    }
+
     /// Inspect live routing decision using the active session's `RuleEngine` (preserving `server_ips`).
     pub fn decide_live(
         &self,
