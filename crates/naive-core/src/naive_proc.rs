@@ -6,6 +6,7 @@ use crate::log_buf::{LogCategory, LogStore};
 use crate::uri::format_core_proxy_url;
 use serde_json::{json, Value};
 use std::fs;
+use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
@@ -39,6 +40,20 @@ impl NaiveProcess {
         run_dir: &Path,
         logs: LogStore,
     ) -> Result<Self, String> {
+        Self::start_with_ips(bin_path, cfg, primary, backup, None, None, run_dir, logs).await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn start_with_ips(
+        bin_path: &Path,
+        cfg: &AppConfig,
+        primary: &NodeConfig,
+        backup: Option<&NodeConfig>,
+        primary_resolved_ip: Option<IpAddr>,
+        backup_resolved_ip: Option<IpAddr>,
+        run_dir: &Path,
+        logs: LogStore,
+    ) -> Result<Self, String> {
         fs::create_dir_all(run_dir).map_err(|e| format!("create run dir: {e}"))?;
         #[cfg(unix)]
         {
@@ -47,7 +62,8 @@ impl NaiveProcess {
         }
 
         let config_path = run_dir.join("naive.json");
-        let json_val = build_naive_json(cfg, primary, backup);
+        let json_val =
+            build_naive_json_with_ips(cfg, primary, backup, primary_resolved_ip, backup_resolved_ip);
         let text = serde_json::to_string_pretty(&json_val).map_err(|e| e.to_string())?;
         write_secret_config(&config_path, text.as_bytes())?;
 
@@ -152,6 +168,16 @@ fn write_secret_config(path: &Path, data: &[u8]) -> Result<(), String> {
 }
 
 pub fn build_naive_json(cfg: &AppConfig, primary: &NodeConfig, backup: Option<&NodeConfig>) -> Value {
+    build_naive_json_with_ips(cfg, primary, backup, None, None)
+}
+
+pub fn build_naive_json_with_ips(
+    cfg: &AppConfig,
+    primary: &NodeConfig,
+    backup: Option<&NodeConfig>,
+    primary_resolved_ip: Option<IpAddr>,
+    backup_resolved_ip: Option<IpAddr>,
+) -> Value {
     let primary_uri = format_core_proxy_url(primary);
     let mut map = serde_json::Map::new();
 
@@ -184,21 +210,30 @@ pub fn build_naive_json(cfg: &AppConfig, primary: &NodeConfig, backup: Option<&N
     }
 
     let mut host_rules = Vec::new();
-    if !primary.host_resolver_ip.trim().is_empty() {
-        host_rules.push(format!(
-            "MAP {} {}",
-            primary.server.trim(),
-            primary.host_resolver_ip.trim()
-        ));
-    }
-    if let Some(bak) = backup {
-        if !bak.host_resolver_ip.trim().is_empty() {
-            host_rules.push(format!(
-                "MAP {} {}",
-                bak.server.trim(),
-                bak.host_resolver_ip.trim()
-            ));
+    let mut mapped_hosts: Vec<String> = Vec::new();
+    let mut push_host_rule = |node: &NodeConfig, resolved_ip: Option<IpAddr>| {
+        let host = node.server.trim();
+        if host.is_empty() {
+            return;
         }
+        let key = host.to_ascii_lowercase();
+        if mapped_hosts.contains(&key) {
+            return;
+        }
+        if !node.host_resolver_ip.trim().is_empty() {
+            host_rules.push(format!("MAP {} {}", host, node.host_resolver_ip.trim()));
+            mapped_hosts.push(key);
+        } else if host.parse::<IpAddr>().is_err() {
+            if let Some(ip) = resolved_ip {
+                host_rules.push(format!("MAP {} {}", host, ip));
+                mapped_hosts.push(key);
+            }
+        }
+    };
+
+    push_host_rule(primary, primary_resolved_ip);
+    if let Some(bak) = backup {
+        push_host_rule(bak, backup_resolved_ip);
     }
     if !host_rules.is_empty() {
         map.insert("host-resolver-rules".to_string(), json!(host_rules.join(", ")));
@@ -206,7 +241,8 @@ pub fn build_naive_json(cfg: &AppConfig, primary: &NodeConfig, backup: Option<&N
     if primary.no_post_quantum {
         map.insert("no-post-quantum".to_string(), json!(true));
     }
-    map.insert("log".to_string(), json!(""));
+    // Omit `"log": ""` by default so Chromium `naive` does not synchronously format & pipe
+    // every tunnel stream to stderr/LogStore; fatal startup errors still arrive via stderr pipe.
     Value::Object(map)
 }
 
@@ -308,5 +344,60 @@ pub fn query_naive_version(bin_path: &Path) -> String {
             }
         }
         _ => "not installed".to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::Ipv4Addr;
+
+    fn sample_node(server: &str, host_resolver_ip: &str) -> NodeConfig {
+        NodeConfig {
+            id: "n1".into(),
+            remark: "Node".into(),
+            protocol: "https".into(),
+            server: server.into(),
+            port: 443,
+            username: "u".into(),
+            password: "p".into(),
+            padding: true,
+            uot_version: 2,
+            insecure_concurrency: 1,
+            extra_headers: String::new(),
+            host_resolver_ip: host_resolver_ip.into(),
+            no_post_quantum: false,
+        }
+    }
+
+    #[test]
+    fn build_naive_json_omits_log_and_auto_injects_resolved_domain_ips() {
+        let cfg = AppConfig::default();
+        let ip1 = IpAddr::V4(Ipv4Addr::new(198, 51, 100, 10));
+        let ip2 = IpAddr::V4(Ipv4Addr::new(198, 51, 100, 20));
+
+        // 1. Domain node without explicit host_resolver_ip gets auto MAP rule, and no "log" key
+        let primary = sample_node("edge.example.com", "");
+        let v = build_naive_json_with_ips(&cfg, &primary, None, Some(ip1), None);
+        assert!(v.get("log").is_none());
+        assert_eq!(v["host-resolver-rules"], "MAP edge.example.com 198.51.100.10");
+
+        // 2. Explicit host_resolver_ip takes precedence over auto-resolved IP
+        let explicit = sample_node("edge.example.com", "203.0.113.5");
+        let v2 = build_naive_json_with_ips(&cfg, &explicit, None, Some(ip1), None);
+        assert_eq!(v2["host-resolver-rules"], "MAP edge.example.com 203.0.113.5");
+
+        // 3. IP-literal server does NOT inject redundant MAP rule
+        let ip_node = sample_node("198.51.100.10", "");
+        let v3 = build_naive_json_with_ips(&cfg, &ip_node, None, Some(ip1), None);
+        assert!(v3.get("host-resolver-rules").is_none());
+
+        // 4. Primary + backup both inject resolved domain IPs
+        let backup = sample_node("bak.example.com", "");
+        let v4 = build_naive_json_with_ips(&cfg, &primary, Some(&backup), Some(ip1), Some(ip2));
+        assert_eq!(
+            v4["host-resolver-rules"],
+            "MAP edge.example.com 198.51.100.10, MAP bak.example.com 198.51.100.20"
+        );
     }
 }

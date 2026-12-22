@@ -13,6 +13,7 @@ use slint::{
 };
 use std::collections::HashMap;
 use std::fs;
+use std::net::IpAddr;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -115,6 +116,22 @@ fn per_app_mode_to_index(mode: PerAppMode) -> i32 {
     }
 }
 
+fn concurrency_to_index(concurrency: u16) -> i32 {
+    i32::from(concurrency.clamp(1, 4) - 1)
+}
+
+fn concurrency_from_index(idx: i32) -> u16 {
+    (idx.clamp(0, 3) + 1) as u16
+}
+
+fn format_concurrency_badge(concurrency: u16) -> String {
+    if concurrency > 1 {
+        format!("×{concurrency}")
+    } else {
+        String::new()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ValidatedNodeForm {
     remark: String,
@@ -125,6 +142,9 @@ struct ValidatedNodeForm {
     password: String,
     padding: bool,
     uot_version: u8,
+    insecure_concurrency: u16,
+    no_post_quantum: bool,
+    host_resolver_ip: String,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -137,6 +157,9 @@ fn validate_node_form(
     username: String,
     password: String,
     padding: bool,
+    insecure_concurrency: u16,
+    no_post_quantum: bool,
+    host_resolver_ip_raw: &str,
 ) -> Result<ValidatedNodeForm, &'static str> {
     let server = server_raw.trim().to_string();
     if server.is_empty() {
@@ -176,6 +199,11 @@ fn validate_node_form(
         }
     };
 
+    let host_resolver_ip = host_resolver_ip_raw.trim().to_string();
+    if !host_resolver_ip.is_empty() && host_resolver_ip.parse::<IpAddr>().is_err() {
+        return Err("固定节点 IP 无效：请填写合法 IPv4/IPv6 地址，或留空自动解析");
+    }
+
     let remark_trim = remark_raw.trim();
     let remark = if remark_trim.is_empty() {
         format!("{server}:{port}")
@@ -192,6 +220,9 @@ fn validate_node_form(
         password,
         padding,
         uot_version,
+        insecure_concurrency: insecure_concurrency.clamp(1, 4),
+        no_post_quantum,
+        host_resolver_ip,
     })
 }
 
@@ -214,6 +245,9 @@ fn upsert_node_in_config(
         existing.password = form.password;
         existing.padding = form.padding;
         existing.uot_version = form.uot_version;
+        existing.insecure_concurrency = form.insecure_concurrency;
+        existing.no_post_quantum = form.no_post_quantum;
+        existing.host_resolver_ip = form.host_resolver_ip;
         return Ok((existing.id.clone(), true));
     }
 
@@ -227,10 +261,10 @@ fn upsert_node_in_config(
         password: form.password,
         padding: form.padding,
         uot_version: form.uot_version,
-        insecure_concurrency: 1,
+        insecure_concurrency: form.insecure_concurrency,
         extra_headers: String::new(),
-        host_resolver_ip: String::new(),
-        no_post_quantum: false,
+        host_resolver_ip: form.host_resolver_ip,
+        no_post_quantum: form.no_post_quantum,
     };
     let id = node.id.clone();
     if cfg.active_node_id.is_empty() {
@@ -252,6 +286,9 @@ fn reset_node_form(win: &MainWindow) {
     win.set_form_uot("2".into());
     win.set_form_uot_idx(0);
     win.set_form_padding(true);
+    win.set_form_concurrency_idx(1);
+    win.set_form_no_pq(false);
+    win.set_form_host_ip("".into());
     win.set_show_add_drawer(false);
 }
 
@@ -277,6 +314,9 @@ fn populate_node_form_for_edit(win: &MainWindow, node: &NodeConfig) {
     win.set_form_uot(uot_str.into());
     win.set_form_uot_idx(uot_idx);
     win.set_form_padding(node.padding);
+    win.set_form_concurrency_idx(concurrency_to_index(node.insecure_concurrency));
+    win.set_form_no_pq(node.no_post_quantum);
+    win.set_form_host_ip(node.host_resolver_ip.clone().into());
     win.set_editing_node_id(node.id.clone().into());
     win.set_add_drawer_mode(1);
     win.set_show_add_drawer(true);
@@ -579,6 +619,9 @@ pub fn build_main_window(
                 win.get_form_username().to_string(),
                 win.get_form_password().to_string(),
                 win.get_form_padding(),
+                concurrency_from_index(win.get_form_concurrency_idx()),
+                win.get_form_no_pq(),
+                win.get_form_host_ip().as_str(),
             ) {
                 Ok(v) => v,
                 Err(msg) => {
@@ -1536,6 +1579,7 @@ pub fn sync_static_ui(win: &MainWindow, ctrl: &EngineController) {
                 } else {
                     format!("UoT v{}", n.uot_version).into()
                 },
+                concurrency_badge: format_concurrency_badge(n.insecure_concurrency).into(),
                 is_active: n.id == cfg.active_node_id,
                 is_backup: cfg.failover_enabled
                     && !cfg.backup_node_id.is_empty()
@@ -1809,7 +1853,7 @@ mod tests {
         };
 
         // Validate input errors first
-        assert!(validate_node_form("", "", "443", "https", "2", "".into(), "".into(), true).is_err());
+        assert!(validate_node_form("", "", "443", "https", "2", "".into(), "".into(), true, 2, false, "").is_err());
         assert!(validate_node_form(
             "",
             "naive+https://a:b@host:443",
@@ -1818,14 +1862,21 @@ mod tests {
             "2",
             "".into(),
             "".into(),
-            true
+            true,
+            2,
+            false,
+            "",
         )
         .is_err());
-        assert!(validate_node_form("", "jp02.example.com", "0", "https", "2", "".into(), "".into(), true).is_err());
-        assert!(validate_node_form("", "jp02.example.com", "443", "http", "2", "".into(), "".into(), true).is_err());
-        assert!(validate_node_form("", "jp02.example.com", "443", "https", "3", "".into(), "".into(), true).is_err());
+        assert!(validate_node_form("", "jp02.example.com", "0", "https", "2", "".into(), "".into(), true, 2, false, "").is_err());
+        assert!(validate_node_form("", "jp02.example.com", "443", "http", "2", "".into(), "".into(), true, 2, false, "").is_err());
+        assert!(validate_node_form("", "jp02.example.com", "443", "https", "3", "".into(), "".into(), true, 2, false, "").is_err());
+        // Invalid host_resolver_ip values must be rejected
+        assert!(validate_node_form("", "jp02.example.com", "443", "https", "2", "".into(), "".into(), true, 2, false, "not-an-ip").is_err());
+        assert!(validate_node_form("", "jp02.example.com", "443", "https", "2", "".into(), "".into(), true, 2, false, "example.com").is_err());
+        assert!(validate_node_form("", "jp02.example.com", "443", "https", "2", "".into(), "".into(), true, 2, false, "203.0.113.10:443").is_err());
 
-        // Edit node-2 in-place
+        // Edit node-2 in-place, updating acceleration fields while preserving extra_headers
         let form = validate_node_form(
             "JP-Tokyo-Edited",
             "jp02-new.example.com",
@@ -1835,6 +1886,9 @@ mod tests {
             "new-user".to_string(),
             "new-pass".to_string(),
             false,
+            3,
+            false,
+            " 2001:db8::10 ",
         )
         .expect("valid edit form");
 
@@ -1849,7 +1903,7 @@ mod tests {
         assert_eq!(cfg.active_node_id, "node-2");
         assert_eq!(cfg.backup_node_id, "node-3");
 
-        // Edited fields updated, untouched advanced fields preserved 100%
+        // Edited fields updated (including acceleration fields), untouched extra_headers preserved
         let edited = &cfg.nodes[1];
         assert_eq!(edited.id, "node-2");
         assert_eq!(edited.remark, "JP-Tokyo-Edited");
@@ -1860,10 +1914,10 @@ mod tests {
         assert_eq!(edited.username, "new-user");
         assert_eq!(edited.password, "new-pass");
         assert!(!edited.padding);
-        assert_eq!(edited.insecure_concurrency, 4);
+        assert_eq!(edited.insecure_concurrency, 3);
         assert_eq!(edited.extra_headers, "X-Custom: secret-token");
-        assert_eq!(edited.host_resolver_ip, "203.0.113.10");
-        assert!(edited.no_post_quantum);
+        assert_eq!(edited.host_resolver_ip, "2001:db8::10");
+        assert!(!edited.no_post_quantum);
 
         // Editing a missing (deleted) node returns an error cleanly
         let missing_form = validate_node_form(
@@ -1875,9 +1929,87 @@ mod tests {
             "".into(),
             "".into(),
             true,
+            2,
+            false,
+            "",
         )
         .unwrap();
         assert!(upsert_node_in_config(&mut cfg, Some("deleted-id"), missing_form).is_err());
+    }
+
+    #[test]
+    fn test_create_and_edit_node_acceleration_options_and_host_ip_validation() {
+        // Concurrency index mapping and clamping
+        assert_eq!(concurrency_to_index(0), 0);
+        assert_eq!(concurrency_to_index(1), 0);
+        assert_eq!(concurrency_to_index(2), 1);
+        assert_eq!(concurrency_to_index(3), 2);
+        assert_eq!(concurrency_to_index(4), 3);
+        assert_eq!(concurrency_to_index(16), 3);
+
+        assert_eq!(concurrency_from_index(-2), 1);
+        assert_eq!(concurrency_from_index(0), 1);
+        assert_eq!(concurrency_from_index(1), 2);
+        assert_eq!(concurrency_from_index(2), 3);
+        assert_eq!(concurrency_from_index(3), 4);
+        assert_eq!(concurrency_from_index(99), 4);
+
+        assert_eq!(format_concurrency_badge(0), "");
+        assert_eq!(format_concurrency_badge(1), "");
+        assert_eq!(format_concurrency_badge(2), "×2");
+        assert_eq!(format_concurrency_badge(4), "×4");
+
+        // Create a new HTTPS node with acceleration options
+        let mut cfg = naive_core::config::AppConfig::default();
+        let create_form = validate_node_form(
+            "HK-Accel",
+            "hk.example.com",
+            "443",
+            "https",
+            "2",
+            "alice".into(),
+            "secret".into(),
+            true,
+            2,
+            true,
+            "203.0.113.55",
+        )
+        .expect("valid create form with IPv4 host_resolver_ip");
+
+        let (created_id, was_edit) =
+            upsert_node_in_config(&mut cfg, None, create_form).expect("create node succeeds");
+        assert!(!was_edit);
+        assert_eq!(cfg.active_node_id, created_id);
+        assert_eq!(cfg.nodes.len(), 1);
+        let created = &cfg.nodes[0];
+        assert_eq!(created.insecure_concurrency, 2);
+        assert!(created.no_post_quantum);
+        assert_eq!(created.host_resolver_ip, "203.0.113.55");
+
+        // Edit in-place to clear host_resolver_ip, toggle no_post_quantum off, bump concurrency to 4
+        let edit_form = validate_node_form(
+            "HK-Accel-4x",
+            "hk.example.com",
+            "443",
+            "https",
+            "2",
+            "alice".into(),
+            "secret".into(),
+            true,
+            9, // clamped to 4
+            false,
+            "   ", // empty after trim -> valid (auto-resolve)
+        )
+        .expect("valid edit form clearing host_resolver_ip");
+        let (edited_id, was_edit) = upsert_node_in_config(&mut cfg, Some(&created_id), edit_form)
+            .expect("edit node succeeds");
+        assert!(was_edit);
+        assert_eq!(edited_id, created_id);
+        assert_eq!(cfg.nodes.len(), 1);
+        let updated = &cfg.nodes[0];
+        assert_eq!(updated.insecure_concurrency, 4);
+        assert!(!updated.no_post_quantum);
+        assert_eq!(updated.host_resolver_ip, "");
     }
 
     #[test]
@@ -1969,6 +2101,7 @@ mod tests {
                 endpoint: "hk01.example.com:443".into(),
                 protocol: "HTTPS".into(),
                 uot: "UoT v2".into(),
+                concurrency_badge: "×2".into(),
                 is_active: true,
                 is_backup: false,
                 latency: "42 ms".into(),
@@ -1980,6 +2113,7 @@ mod tests {
                 endpoint: "jp02.example.com:8443".into(),
                 protocol: "QUIC".into(),
                 uot: "UoT v2".into(),
+                concurrency_badge: "".into(),
                 is_active: false,
                 is_backup: true,
                 latency: "88 ms".into(),
@@ -1991,6 +2125,7 @@ mod tests {
                 endpoint: "sg03.example.com:443".into(),
                 protocol: "HTTPS".into(),
                 uot: "UoT v2".into(),
+                concurrency_badge: "×4".into(),
                 is_active: false,
                 is_backup: false,
                 latency: "164 ms".into(),
@@ -2002,6 +2137,7 @@ mod tests {
                 endpoint: "tw04.example.com:443".into(),
                 protocol: "HTTPS".into(),
                 uot: "UoT v1".into(),
+                concurrency_badge: "×2".into(),
                 is_active: false,
                 is_backup: false,
                 latency: "56 ms".into(),
@@ -2013,6 +2149,7 @@ mod tests {
                 endpoint: "us-west-long-domain.example.com:443".into(),
                 protocol: "HTTPS".into(),
                 uot: "UDP关".into(),
+                concurrency_badge: "".into(),
                 is_active: false,
                 is_backup: false,
                 latency: "超时".into(),
@@ -2084,6 +2221,11 @@ mod tests {
             }
         };
 
+        // Verify default acceleration form values for new HTTPS nodes
+        assert_eq!(win.get_form_concurrency_idx(), 1);
+        assert!(!win.get_form_no_pq());
+        assert_eq!(win.get_form_host_ip().as_str(), "");
+
         // Verify populate_node_form_for_edit + delete-while-editing cleanup on MainWindow
         let sample_edit_node = NodeConfig {
             id: "n2".to_string(),
@@ -2097,8 +2239,8 @@ mod tests {
             uot_version: 1,
             insecure_concurrency: 2,
             extra_headers: "X-Test: 1".to_string(),
-            host_resolver_ip: String::new(),
-            no_post_quantum: false,
+            host_resolver_ip: "203.0.113.10".to_string(),
+            no_post_quantum: true,
         };
         win.set_qr_visible(true);
         win.set_selected_detail_id("n2".into());
@@ -2112,6 +2254,9 @@ mod tests {
         assert_eq!(win.get_form_uot().as_str(), "1");
         assert_eq!(win.get_form_uot_idx(), 1);
         assert!(!win.get_form_padding());
+        assert_eq!(win.get_form_concurrency_idx(), 1);
+        assert!(win.get_form_no_pq());
+        assert_eq!(win.get_form_host_ip().as_str(), "203.0.113.10");
         assert!(win.get_show_add_drawer());
         assert_eq!(win.get_add_drawer_mode(), 1);
         assert!(!win.get_qr_visible());
@@ -2127,6 +2272,9 @@ mod tests {
         assert_eq!(win.get_selected_detail_id().as_str(), "");
         assert_eq!(win.get_form_server().as_str(), "");
         assert_eq!(win.get_form_port().as_str(), "443");
+        assert_eq!(win.get_form_concurrency_idx(), 1);
+        assert!(!win.get_form_no_pq());
+        assert_eq!(win.get_form_host_ip().as_str(), "");
         assert!(!win.get_show_add_drawer());
 
         // Desktop 720x540 — libraries.dev Light Studio Mode (Home + Edit Drawer + Config + Data + Settings)

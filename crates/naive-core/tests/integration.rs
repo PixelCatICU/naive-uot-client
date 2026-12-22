@@ -7,7 +7,7 @@ use naive_core::dns::wire::{
 use naive_core::dns::SplitDnsService;
 use naive_core::inbound::mixed::{parse_http_proxy_uri, serve_mixed_listener};
 use naive_core::inbound::tun_stack::{build_udp_ip_packet, run_tun_stack, VirtualTcpStream};
-use naive_core::inbound::{RouterContext, TrafficStats, UpstreamManager};
+use naive_core::inbound::{DirectDnsCache, RouterContext, TrafficStats, UpstreamManager};
 use naive_core::log_buf::LogStore;
 use naive_core::naive_proc::{build_naive_json, locate_naive_binary, query_naive_version};
 use naive_core::router::{Action, RuleEngine};
@@ -386,6 +386,7 @@ async fn test_tun_stack_udp_dns_interception_and_ipv6_packet_builder() {
         cfg,
         rules,
         dns: dns.clone(),
+        direct_dns_cache: DirectDnsCache::new(),
         upstream,
         stats: Arc::new(TrafficStats::default()),
         logs,
@@ -607,6 +608,7 @@ async fn test_tun_stack_smoltcp_anyip_tcp_handshake_and_echo_v4_and_v6() {
         cfg,
         rules,
         dns,
+        direct_dns_cache: DirectDnsCache::new(),
         upstream,
         stats: Arc::new(TrafficStats::default()),
         logs,
@@ -894,6 +896,7 @@ async fn test_mixed_inbound_http_socks5_and_fakeip_anti_ssrf() {
         cfg,
         rules,
         dns,
+        direct_dns_cache: DirectDnsCache::new(),
         upstream,
         stats: Arc::new(TrafficStats::default()),
         logs,
@@ -1149,6 +1152,7 @@ async fn test_naive_json_generation_and_controller_lifecycle() {
     assert_eq!(single["extra-headers"], "X-Test: 1");
     assert_eq!(single["host-resolver-rules"], "MAP tokyo.example.com 198.51.100.10");
     assert_eq!(single["no-post-quantum"], true);
+    assert!(single.get("log").is_none());
 
     let dual = build_naive_json(&cfg, &primary, Some(&backup));
     assert_eq!(dual["listen"][0], "socks://127.0.0.1:10808");

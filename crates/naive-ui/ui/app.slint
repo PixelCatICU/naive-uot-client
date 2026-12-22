@@ -6,6 +6,7 @@ export struct NodeRow {
     endpoint: string,
     protocol: string,
     uot: string,
+    concurrency-badge: string,
     is-active: bool,
     is-backup: bool,
     latency: string,
@@ -800,7 +801,7 @@ export component MainWindow inherits Window {
     in-out property <string> stat-uptime: "0s";
     in-out property <string> rule-summary: "大陆域名: 0 | IP: 0/0 | GFWList: 0 | 广告: 0";
     in-out property <string> naive-version: "检测中...";
-    in-out property <string> app-version: "v1.0.7";
+    in-out property <string> app-version: "v1.0.8";
     in-out property <string> probe-cn: "未测";
     in-out property <string> probe-tcp: "未测";
     in-out property <string> probe-uot: "未测";
@@ -820,6 +821,9 @@ export component MainWindow inherits Window {
     in-out property <string> form-uot: "2";
     in-out property <int> form-uot-idx: 0;
     in-out property <bool> form-padding: true;
+    in-out property <int> form-concurrency-idx: 1; // 0=1(默认), 1=2(推荐加速), 2=3, 3=4(高并发)
+    in-out property <bool> form-no-pq: false;
+    in-out property <string> form-host-ip: "";
     in-out property <string> import-text: "";
     in-out property <bool> qr-visible: false;
     in-out property <string> qr-title: "";
@@ -1692,6 +1696,11 @@ export component MainWindow inherits Window {
                                                     current-index <=> root.form-protocol-idx;
                                                     selected => {
                                                         root.form-protocol = self.current-index == 1 ? "quic" : "https";
+                                                        if self.current-index == 1 {
+                                                            root.form-concurrency-idx = 0;
+                                                        } else if root.editing-node-id == "" {
+                                                            root.form-concurrency-idx = 1;
+                                                        }
                                                     }
                                                 }
                                             }
@@ -1721,6 +1730,64 @@ export component MainWindow inherits Window {
                                             }
                                         }
 
+                                        // Acceleration options: Concurrency + Optional Fixed Host IP
+                                        if !root.compact: HorizontalLayout {
+                                            spacing: 8px;
+
+                                            HorizontalLayout {
+                                                horizontal-stretch: 0;
+                                                spacing: 6px;
+                                                Text {
+                                                    text: "并发";
+                                                    color: StudioTheme.text-secondary;
+                                                    font-size: 11.5px;
+                                                    vertical-alignment: center;
+                                                    horizontal-stretch: 0;
+                                                }
+                                                ComboBox {
+                                                    width: 146px;
+                                                    height: 28px;
+                                                    model: ["1 (默认)", "2 (推荐加速)", "3", "4 (高并发)"];
+                                                    current-index <=> root.form-concurrency-idx;
+                                                }
+                                            }
+
+                                            LineEdit {
+                                                placeholder-text: "固定节点 IP (可选，留空自动解析)";
+                                                text <=> root.form-host-ip;
+                                                horizontal-stretch: 1;
+                                                min-width: 0px;
+                                            }
+                                        }
+
+                                        if root.compact: VerticalLayout {
+                                            spacing: 8px;
+
+                                            HorizontalLayout {
+                                                spacing: 6px;
+                                                Text {
+                                                    text: "并发";
+                                                    color: StudioTheme.text-secondary;
+                                                    font-size: 11.5px;
+                                                    vertical-alignment: center;
+                                                    horizontal-stretch: 0;
+                                                }
+                                                ComboBox {
+                                                    horizontal-stretch: 1;
+                                                    min-width: 0px;
+                                                    height: 28px;
+                                                    model: ["1 (默认)", "2 (推荐加速)", "3", "4 (高并发)"];
+                                                    current-index <=> root.form-concurrency-idx;
+                                                }
+                                            }
+
+                                            LineEdit {
+                                                placeholder-text: "固定节点 IP (可选，留空自动解析)";
+                                                text <=> root.form-host-ip;
+                                                min-width: 0px;
+                                            }
+                                        }
+
                                         HorizontalLayout {
                                             spacing: 8px;
                                             alignment: space-between;
@@ -1736,6 +1803,25 @@ export component MainWindow inherits Window {
                                                 alignment: center;
                                                 MacSwitch {
                                                     checked <=> root.form-padding;
+                                                }
+                                            }
+                                        }
+
+                                        HorizontalLayout {
+                                            spacing: 8px;
+                                            alignment: space-between;
+                                            Text {
+                                                text: "关闭后量子握手 (抗大包分片)";
+                                                color: StudioTheme.text-primary;
+                                                font-size: 12px;
+                                                vertical-alignment: center;
+                                                horizontal-stretch: 1;
+                                                overflow: elide;
+                                            }
+                                            VerticalLayout {
+                                                alignment: center;
+                                                MacSwitch {
+                                                    checked <=> root.form-no-pq;
                                                 }
                                             }
                                         }
@@ -1916,6 +2002,11 @@ export component MainWindow inherits Window {
                                                                     label: node.uot;
                                                                     text-color: StudioTheme.badge-neutral-text;
                                                                     bg-color: StudioTheme.badge-neutral;
+                                                                }
+                                                                if node.concurrency-badge != "": MiniBadge {
+                                                                    label: node.concurrency-badge;
+                                                                    text-color: StudioTheme.green;
+                                                                    bg-color: StudioTheme.green-soft;
                                                                 }
                                                                 if node.is-backup: MiniBadge {
                                                                     label: "备用";

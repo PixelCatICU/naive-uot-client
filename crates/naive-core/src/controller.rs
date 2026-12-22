@@ -5,11 +5,11 @@ use crate::dns::wire::{build_query, QTYPE_A};
 use crate::dns::SplitDnsService;
 use crate::inbound::mixed::serve_mixed_listener;
 use crate::inbound::tun_stack::run_tun_stack;
-use crate::inbound::{RouterContext, TrafficStats, UpstreamManager};
+use crate::inbound::{DirectDnsCache, RouterContext, TrafficStats, UpstreamManager};
 use crate::log_buf::{LogCategory, LogStore};
 use crate::naive_proc::{locate_naive_binary, query_naive_version, NaiveProcess};
 use crate::router::{RuleEngine, RuleStats};
-use crate::socks5::{dial_direct_tcp, socks5_connect, TargetAddr};
+use crate::socks5::{dial_direct_tcp, socks5_connect, socks5_connect_addr, TargetAddr};
 use crate::uot::UotConn;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
@@ -79,6 +79,7 @@ pub struct EngineController {
     last_rule_stats: Arc<RwLock<RuleStats>>,
     version_cache: Arc<StdMutex<CachedVersion>>,
     probe_seq: AtomicU64,
+    config_revision: AtomicU64,
 }
 
 impl EngineController {
@@ -96,6 +97,7 @@ impl EngineController {
             last_rule_stats: Arc::new(RwLock::new(RuleStats::default())),
             version_cache: Arc::new(StdMutex::new(CachedVersion::default())),
             probe_seq: AtomicU64::new(1),
+            config_revision: AtomicU64::new(1),
         })
     }
 
@@ -115,9 +117,14 @@ impl EngineController {
         self.config.read().unwrap().clone()
     }
 
+    pub fn config_revision(&self) -> u64 {
+        self.config_revision.load(Ordering::Acquire)
+    }
+
     pub fn update_config<F: FnOnce(&mut AppConfig)>(&self, f: F) -> Result<AppConfig, String> {
         let mut cfg = self.config.write().unwrap();
         f(&mut cfg);
+        self.config_revision.fetch_add(1, Ordering::Release);
         cfg.save(&self.data_dir)?;
         Ok(cfg.clone())
     }
@@ -131,6 +138,7 @@ impl EngineController {
                 let stats = new_engine.stats();
                 let prev = std::mem::replace(&mut *sess.ctx.rules.write().unwrap(), new_engine);
                 sess.ctx.dns.clear_cache();
+                sess.ctx.direct_dns_cache.clear();
                 *self.last_rule_stats.write().unwrap() = stats;
                 self.logs.push(
                     LogCategory::Router,
@@ -162,6 +170,7 @@ impl EngineController {
             let prev = if let Some(ref sess) = *guard {
                 let old = std::mem::replace(&mut *sess.ctx.rules.write().unwrap(), new_engine);
                 sess.ctx.dns.clear_cache();
+                sess.ctx.direct_dns_cache.clear();
                 self.logs.push(
                     LogCategory::Router,
                     format!(
@@ -236,31 +245,65 @@ impl EngineController {
             .await
             .map_err(|e| format!("本地混合代理端口 {mixed_addr} 绑定失败: {e}"))?;
 
-        // Pre-resolve proxy server IPs for anti-loop bypass (preserved across live mode switches!)
+        // Pre-resolve proxy server IPs for anti-loop bypass and naive host-resolver-rules injection
         let mut server_ips = Vec::new();
+        let mut primary_resolved_ip: Option<IpAddr> = None;
+        if let Ok(ip) = primary.host_resolver_ip.trim().parse::<IpAddr>() {
+            server_ips.push(ip);
+        }
         if let Ok(addrs) = tokio::net::lookup_host((primary.server.as_str(), primary.port)).await {
+            let mut first_ip = None;
             for sa in addrs {
-                if !server_ips.contains(&sa.ip()) {
-                    server_ips.push(sa.ip());
+                let ip = sa.ip();
+                if first_ip.is_none() {
+                    first_ip = Some(ip);
+                }
+                if primary_resolved_ip.is_none() && ip.is_ipv4() {
+                    primary_resolved_ip = Some(ip);
+                }
+                if !server_ips.contains(&ip) {
+                    server_ips.push(ip);
                 }
             }
+            if primary_resolved_ip.is_none() {
+                primary_resolved_ip = first_ip;
+            }
         }
+        let mut backup_resolved_ip: Option<IpAddr> = None;
         if let Some(ref b) = backup {
+            if let Ok(ip) = b.host_resolver_ip.trim().parse::<IpAddr>() {
+                if !server_ips.contains(&ip) {
+                    server_ips.push(ip);
+                }
+            }
             if let Ok(addrs) = tokio::net::lookup_host((b.server.as_str(), b.port)).await {
+                let mut first_ip = None;
                 for sa in addrs {
-                    if !server_ips.contains(&sa.ip()) {
-                        server_ips.push(sa.ip());
+                    let ip = sa.ip();
+                    if first_ip.is_none() {
+                        first_ip = Some(ip);
                     }
+                    if backup_resolved_ip.is_none() && ip.is_ipv4() {
+                        backup_resolved_ip = Some(ip);
+                    }
+                    if !server_ips.contains(&ip) {
+                        server_ips.push(ip);
+                    }
+                }
+                if backup_resolved_ip.is_none() {
+                    backup_resolved_ip = first_ip;
                 }
             }
         }
 
         let run_dir = self.data_dir.join("run");
-        let naive = NaiveProcess::start(
+        let naive = NaiveProcess::start_with_ips(
             &bin_path,
             &cfg,
             &primary,
             backup.as_ref(),
+            primary_resolved_ip,
+            backup_resolved_ip,
             &run_dir,
             self.logs.clone(),
         )
@@ -296,11 +339,31 @@ impl EngineController {
             cfg: cfg.clone(),
             rules,
             dns,
+            direct_dns_cache: DirectDnsCache::new(),
             upstream,
             stats: Arc::new(TrafficStats::default()),
             logs: self.logs.clone(),
             so_mark: 0,
         });
+
+        // Non-blocking tunnel pre-warm: once naive binds its local SOCKS5 port, open and close a
+        // lightweight CONNECT to pre-warm the TLS 1.3 + HTTP/2 (or QUIC) tunnel in the background.
+        let warm_addr = ctx.upstream.primary_addr;
+        tasks.push(tokio::spawn(async move {
+            let deadline = Instant::now() + Duration::from_millis(1500);
+            let mut ready = false;
+            while Instant::now() < deadline {
+                if tokio::net::TcpStream::connect(warm_addr).await.is_ok() {
+                    ready = true;
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            if ready {
+                let target = TargetAddr::Domain("www.gstatic.com".to_string(), 443);
+                let _ = socks5_connect_addr(warm_addr, &target, Duration::from_secs(3)).await;
+            }
+        }));
 
         let mixed_ctx = ctx.clone();
         tasks.push(tokio::spawn(async move {
@@ -377,15 +440,42 @@ impl EngineController {
         }
     }
 
-    /// Cheaply read `(running, routing_mode, show_tray_speed, tx_bytes, rx_bytes)` for high-frequency
-    /// tray polling without cloning `AppConfig` or `Vec<NodeConfig>`.
-    pub fn tray_snapshot_sync(&self) -> (bool, RoutingMode, bool, u64, u64) {
-        let (routing_mode, show_tray_speed) = {
+    /// Cheaply read `(running, routing_mode, show_tray_speed, config_revision, tx_bytes, rx_bytes)`
+    /// for tray updates without cloning `AppConfig` or `Vec<NodeConfig>`.
+    pub fn tray_snapshot_sync(&self) -> (bool, RoutingMode, bool, u64, u64, u64) {
+        let (routing_mode, show_tray_speed, config_revision) = {
             let cfg = self.config.read().unwrap();
-            (cfg.routing_mode, cfg.show_tray_speed)
+            (
+                cfg.routing_mode,
+                cfg.show_tray_speed,
+                self.config_revision.load(Ordering::Acquire),
+            )
         };
         let (running, tx_bytes, rx_bytes) = self.traffic_counters_sync();
-        (running, routing_mode, show_tray_speed, tx_bytes, rx_bytes)
+        (
+            running,
+            routing_mode,
+            show_tray_speed,
+            config_revision,
+            tx_bytes,
+            rx_bytes,
+        )
+    }
+
+    /// Cheaply read `(active_node_id, Vec<(node.id, node.display_label())>)` so the tray node
+    /// submenu only rebuilds when `config_revision` changes.
+    pub fn tray_nodes_snapshot(&self) -> (String, Vec<(String, String)>) {
+        let cfg = self.config.read().unwrap();
+        let active_id = cfg
+            .active_node()
+            .map(|n| n.id.clone())
+            .unwrap_or_default();
+        let nodes = cfg
+            .nodes
+            .iter()
+            .map(|n| (n.id.clone(), n.display_label()))
+            .collect();
+        (active_id, nodes)
     }
 
     /// Inspect live routing decision using the active session's `RuleEngine` (preserving `server_ips`).
@@ -733,6 +823,7 @@ mod tests {
             cfg: cfg.clone(),
             rules,
             dns,
+            direct_dns_cache: DirectDnsCache::new(),
             upstream,
             stats: Arc::new(TrafficStats::default()),
             logs: ctrl.logs().clone(),
@@ -808,12 +899,80 @@ mod tests {
 
             ctrl.stop().await;
             assert!(!ctrl.is_running_sync());
-            let (running, mode, show_speed, tx, rx) = ctrl.tray_snapshot_sync();
+            let (running, mode, show_speed, rev, tx, rx) = ctrl.tray_snapshot_sync();
             assert!(!running);
             assert_eq!(mode, RoutingMode::Global);
             assert!(show_speed);
+            assert!(rev > 1);
             assert_eq!((tx, rx), (0, 0));
         }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_config_revision_and_tray_nodes_snapshot() {
+        let dir = std::env::temp_dir().join(format!(
+            "naive_ctrl_rev_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let ctrl = EngineController::new(dir.clone());
+        let (_, _, _, rev0, _, _) = ctrl.tray_snapshot_sync();
+        assert_eq!(rev0, 1);
+        assert_eq!(ctrl.tray_nodes_snapshot(), (String::new(), Vec::new()));
+
+        let n1 = crate::config::NodeConfig {
+            id: "node-1".into(),
+            remark: "Tokyo".into(),
+            protocol: "https".into(),
+            server: "tokyo.example.com".into(),
+            port: 443,
+            username: String::new(),
+            password: String::new(),
+            padding: true,
+            uot_version: 2,
+            insecure_concurrency: 1,
+            extra_headers: String::new(),
+            host_resolver_ip: String::new(),
+            no_post_quantum: false,
+        };
+        let n2 = crate::config::NodeConfig {
+            id: "node-2".into(),
+            remark: String::new(),
+            protocol: "quic".into(),
+            server: "la.example.com".into(),
+            port: 8443,
+            username: String::new(),
+            password: String::new(),
+            padding: true,
+            uot_version: 2,
+            insecure_concurrency: 1,
+            extra_headers: String::new(),
+            host_resolver_ip: String::new(),
+            no_post_quantum: false,
+        };
+
+        ctrl.update_config(|c| {
+            c.nodes = vec![n1, n2];
+            c.active_node_id = "node-2".into();
+        })
+        .unwrap();
+
+        let (_, _, _, rev1, _, _) = ctrl.tray_snapshot_sync();
+        assert_eq!(rev1, 2);
+        let (active, nodes) = ctrl.tray_nodes_snapshot();
+        assert_eq!(active, "node-2");
+        assert_eq!(
+            nodes,
+            vec![
+                ("node-1".to_string(), "Tokyo".to_string()),
+                ("node-2".to_string(), "la.example.com:8443".to_string()),
+            ]
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

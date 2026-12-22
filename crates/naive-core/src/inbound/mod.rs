@@ -6,7 +6,9 @@ use crate::dns::SplitDnsService;
 use crate::log_buf::{LogCategory, LogStore};
 use crate::router::{Action, RuleEngine};
 use crate::sniff::{sniff_tcp, SniffResult};
-use crate::socks5::{bind_direct_udp, dial_direct_tcp, socks5_connect, TargetAddr};
+use crate::socks5::{
+    bind_direct_udp, dial_direct_happy_eyeballs, socks5_connect_addr, TargetAddr,
+};
 use crate::uot::UotConn;
 use std::collections::HashMap;
 use std::io;
@@ -40,9 +42,89 @@ impl Default for TrafficStats {
     }
 }
 
+const DIRECT_DNS_CACHE_TTL: Duration = Duration::from_secs(60);
+const DIRECT_DNS_CACHE_MAX_ENTRIES: usize = 1024;
+const RELAY_BUF_SIZE: usize = 65536;
+
+struct DirectDnsEntry {
+    ips: Vec<IpAddr>,
+    expires_at: Instant,
+}
+
+/// Lightweight bounded TTL cache for direct-outbound domain resolutions (60s TTL, max 1024 entries).
+#[derive(Default)]
+pub struct DirectDnsCache {
+    entries: RwLock<HashMap<String, DirectDnsEntry>>,
+}
+
+impl DirectDnsCache {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn get(&self, domain: &str) -> Option<Vec<IpAddr>> {
+        let key = domain.trim().trim_end_matches('.').to_ascii_lowercase();
+        if key.is_empty() {
+            return None;
+        }
+        let now = Instant::now();
+        let map = self.entries.read().unwrap();
+        map.get(&key)
+            .filter(|e| e.expires_at > now && !e.ips.is_empty())
+            .map(|e| e.ips.clone())
+    }
+
+    pub fn insert(&self, domain: &str, ips: Vec<IpAddr>) {
+        if ips.is_empty() {
+            return;
+        }
+        let key = domain.trim().trim_end_matches('.').to_ascii_lowercase();
+        if key.is_empty() {
+            return;
+        }
+        let now = Instant::now();
+        let mut map = self.entries.write().unwrap();
+        if map.len() >= DIRECT_DNS_CACHE_MAX_ENTRIES && !map.contains_key(&key) {
+            map.retain(|_, v| v.expires_at > now);
+            if map.len() >= DIRECT_DNS_CACHE_MAX_ENTRIES {
+                let mut oldest: Vec<(String, Instant)> = map
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.expires_at))
+                    .collect();
+                oldest.sort_unstable_by_key(|(_, exp)| *exp);
+                let evict_n = (oldest.len() / 2).max(1);
+                for (k, _) in oldest.into_iter().take(evict_n) {
+                    map.remove(&k);
+                }
+            }
+        }
+        map.insert(
+            key,
+            DirectDnsEntry {
+                ips,
+                expires_at: now + DIRECT_DNS_CACHE_TTL,
+            },
+        );
+    }
+
+    pub fn clear(&self) {
+        self.entries.write().unwrap().clear();
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.read().unwrap().len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
 pub struct UpstreamManager {
     pub primary_socks: String,
     pub backup_socks: Option<String>,
+    pub primary_addr: SocketAddr,
+    pub backup_addr: Option<SocketAddr>,
     pub failover_enabled: bool,
     using_backup: AtomicBool,
     logs: LogStore,
@@ -55,9 +137,17 @@ impl UpstreamManager {
         failover_enabled: bool,
         logs: LogStore,
     ) -> Arc<Self> {
+        let primary_addr = primary_socks
+            .parse::<SocketAddr>()
+            .unwrap_or_else(|_| SocketAddr::from(([127, 0, 0, 1], 10808)));
+        let backup_addr = backup_socks
+            .as_deref()
+            .and_then(|s| s.parse::<SocketAddr>().ok());
         Arc::new(Self {
             primary_socks,
             backup_socks,
+            primary_addr,
+            backup_addr,
             failover_enabled,
             using_backup: AtomicBool::new(false),
             logs,
@@ -71,6 +161,15 @@ impl UpstreamManager {
             }
         }
         self.primary_socks.clone()
+    }
+
+    pub fn active_socks_addr(&self) -> SocketAddr {
+        if self.failover_enabled && self.using_backup.load(Ordering::Relaxed) {
+            if let Some(b) = self.backup_addr {
+                return b;
+            }
+        }
+        self.primary_addr
     }
 
     pub fn is_using_backup(&self) -> bool {
@@ -90,7 +189,7 @@ impl UpstreamManager {
             let mut recovers = 0u32;
             loop {
                 tokio::time::sleep(Duration::from_secs(30)).await;
-                let ok = socks5_connect(&mgr.primary_socks, &probe, Duration::from_secs(5))
+                let ok = socks5_connect_addr(mgr.primary_addr, &probe, Duration::from_secs(5))
                     .await
                     .is_ok();
                 if ok {
@@ -129,6 +228,7 @@ pub struct RouterContext {
     pub cfg: AppConfig,
     pub rules: Arc<RwLock<RuleEngine>>,
     pub dns: Arc<SplitDnsService>,
+    pub direct_dns_cache: DirectDnsCache,
     pub upstream: Arc<UpstreamManager>,
     pub stats: Arc<TrafficStats>,
     pub logs: LogStore,
@@ -215,30 +315,47 @@ where
     match action {
         Action::Block => return Ok(()),
         Action::Direct => {
-            let connect_addr = match dst_ip {
-                Some(ip) => SocketAddr::new(ip, dst_port),
+            let connect_addrs: Vec<SocketAddr> = match dst_ip {
+                Some(ip) => vec![SocketAddr::new(ip, dst_port)],
                 None => {
                     let Some(ref dom) = dst_domain else {
                         return Ok(());
                     };
-                    let mut resolved = None;
-                    if let Ok(addrs) = tokio::net::lookup_host((dom.as_str(), dst_port)).await {
-                        resolved = addrs
-                            .into_iter()
-                            .find(|sa| !ctx.dns.is_fakeip_range(sa.ip()));
-                    }
-                    if resolved.is_none() {
-                        if let Some(ip) = ctx.dns.resolve_direct_ip(dom, false).await {
-                            resolved = Some(SocketAddr::new(ip, dst_port));
+                    let ips = if let Some(cached) = ctx.direct_dns_cache.get(dom) {
+                        cached
+                    } else {
+                        let mut resolved = Vec::new();
+                        if let Ok(addrs) = tokio::net::lookup_host((dom.as_str(), dst_port)).await {
+                            for sa in addrs {
+                                let ip = sa.ip();
+                                if !ctx.dns.is_fakeip_range(ip) && !resolved.contains(&ip) {
+                                    resolved.push(ip);
+                                }
+                            }
                         }
-                    }
-                    let Some(sa) = resolved else {
-                        return Ok(());
+                        if resolved.is_empty() {
+                            if let Some(ip) = ctx.dns.resolve_direct_ip(dom, false).await {
+                                if !ctx.dns.is_fakeip_range(ip) {
+                                    resolved.push(ip);
+                                }
+                            }
+                        }
+                        if !resolved.is_empty() {
+                            ctx.direct_dns_cache.insert(dom, resolved.clone());
+                        }
+                        resolved
                     };
-                    sa
+                    if ips.is_empty() {
+                        return Ok(());
+                    }
+                    ips.into_iter()
+                        .map(|ip| SocketAddr::new(ip, dst_port))
+                        .collect()
                 }
             };
-            let mut remote = dial_direct_tcp(connect_addr, ctx.so_mark, Duration::from_secs(8)).await?;
+            let mut remote =
+                dial_direct_happy_eyeballs(&connect_addrs, ctx.so_mark, Duration::from_secs(8))
+                    .await?;
             if !first_buf.is_empty() {
                 remote.write_all(&first_buf).await?;
                 ctx.stats.tx_bytes.fetch_add(first_buf.len() as u64, Ordering::Relaxed);
@@ -248,7 +365,13 @@ where
                 tx_bytes: &ctx.stats.tx_bytes,
                 rx_bytes: &ctx.stats.rx_bytes,
             };
-            let _ = tokio::io::copy_bidirectional(&mut counted_client, &mut remote).await;
+            let _ = tokio::io::copy_bidirectional_with_sizes(
+                &mut counted_client,
+                &mut remote,
+                RELAY_BUF_SIZE,
+                RELAY_BUF_SIZE,
+            )
+            .await;
         }
         Action::Proxy => {
             let target = if let Some(dom) = dst_domain {
@@ -261,8 +384,9 @@ where
                 }
                 initial_target
             };
-            let socks = ctx.upstream.active_socks();
-            let mut remote = socks5_connect(&socks, &target, Duration::from_secs(10)).await?;
+            let socks_addr = ctx.upstream.active_socks_addr();
+            let mut remote =
+                socks5_connect_addr(socks_addr, &target, Duration::from_secs(10)).await?;
             if !first_buf.is_empty() {
                 remote.write_all(&first_buf).await?;
                 ctx.stats.tx_bytes.fetch_add(first_buf.len() as u64, Ordering::Relaxed);
@@ -272,7 +396,13 @@ where
                 tx_bytes: &ctx.stats.tx_bytes,
                 rx_bytes: &ctx.stats.rx_bytes,
             };
-            let _ = tokio::io::copy_bidirectional(&mut counted_client, &mut remote).await;
+            let _ = tokio::io::copy_bidirectional_with_sizes(
+                &mut counted_client,
+                &mut remote,
+                RELAY_BUF_SIZE,
+                RELAY_BUF_SIZE,
+            )
+            .await;
         }
     }
     Ok(())
@@ -745,6 +875,7 @@ mod tests {
             cfg,
             rules,
             dns,
+            direct_dns_cache: DirectDnsCache::new(),
             upstream,
             stats: Arc::new(TrafficStats::default()),
             logs,
@@ -887,5 +1018,23 @@ mod tests {
         assert_eq!(ctx.stats.active_tcp.load(Ordering::Relaxed), 0);
         assert_eq!(ctx.stats.tx_bytes.load(Ordering::Relaxed), 24 + 3000);
         assert_eq!(ctx.stats.rx_bytes.load(Ordering::Relaxed), 10_000);
+    }
+
+    #[test]
+    fn direct_dns_cache_case_insensitive_bounded_and_clearable() {
+        let cache = DirectDnsCache::new();
+        let ip = IpAddr::V4(std::net::Ipv4Addr::new(114, 114, 114, 114));
+        cache.insert("Example.COM.", vec![ip]);
+        assert_eq!(cache.get("example.com"), Some(vec![ip]));
+        assert_eq!(cache.get("EXAMPLE.COM."), Some(vec![ip]));
+
+        for i in 0..(DIRECT_DNS_CACHE_MAX_ENTRIES + 50) {
+            cache.insert(&format!("host-{i}.cn"), vec![ip]);
+        }
+        assert!(cache.len() <= DIRECT_DNS_CACHE_MAX_ENTRIES);
+
+        cache.clear();
+        assert!(cache.is_empty());
+        assert_eq!(cache.get("example.com"), None);
     }
 }

@@ -41,47 +41,100 @@ pub async fn serve_mixed_listener(
 }
 
 async fn handle_client(ctx: Arc<RouterContext>, mut stream: TcpStream) -> io::Result<()> {
-    let mut first = [0u8; 1];
-    tokio::time::timeout(HANDSHAKE_TIMEOUT, stream.read_exact(&mut first))
+    let mut initial = [0u8; 2048];
+    let n = tokio::time::timeout(HANDSHAKE_TIMEOUT, stream.read(&mut initial))
         .await
         .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "mixed inbound read timeout"))??;
-    if first[0] == 0x05 {
-        handle_socks5(ctx, stream).await
+    if n == 0 {
+        return Ok(());
+    }
+    if initial[0] == 0x05 {
+        handle_socks5(ctx, stream, &initial[..n]).await
     } else {
-        handle_http(ctx, stream, first[0]).await
+        handle_http(ctx, stream, &initial[..n]).await
     }
 }
 
-async fn handle_socks5(ctx: Arc<RouterContext>, mut stream: TcpStream) -> io::Result<()> {
-    let target = tokio::time::timeout(HANDSHAKE_TIMEOUT, socks5_read_request(&mut stream))
-        .await
-        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "SOCKS5 handshake timeout"))??;
+/// Reads from an already-buffered initial slice first before pulling further bytes from `TcpStream`.
+struct PrefixedReader<'a> {
+    prefix: &'a [u8],
+    pos: usize,
+    stream: &'a mut TcpStream,
+}
 
-    let Some(target) = target else {
+impl<'a> PrefixedReader<'a> {
+    fn new(prefix: &'a [u8], stream: &'a mut TcpStream) -> Self {
+        Self {
+            prefix,
+            pos: 0,
+            stream,
+        }
+    }
+
+    async fn read_exact(&mut self, dst: &mut [u8]) -> io::Result<()> {
+        let avail = self.prefix.len().saturating_sub(self.pos);
+        if avail >= dst.len() {
+            dst.copy_from_slice(&self.prefix[self.pos..self.pos + dst.len()]);
+            self.pos += dst.len();
+            return Ok(());
+        }
+        if avail > 0 {
+            dst[..avail].copy_from_slice(&self.prefix[self.pos..]);
+            self.pos = self.prefix.len();
+        }
+        self.stream.read_exact(&mut dst[avail..]).await?;
+        Ok(())
+    }
+
+    fn remaining(&self) -> &'a [u8] {
+        &self.prefix[self.pos..]
+    }
+}
+
+async fn handle_socks5(
+    ctx: Arc<RouterContext>,
+    mut stream: TcpStream,
+    initial: &[u8],
+) -> io::Result<()> {
+    let parsed = tokio::time::timeout(
+        HANDSHAKE_TIMEOUT,
+        socks5_read_request(&mut stream, &initial[1..]),
+    )
+    .await
+    .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "SOCKS5 handshake timeout"))??;
+
+    let Some((target, leftover)) = parsed else {
         return Ok(());
     };
 
     stream
         .write_all(&[0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
         .await?;
-    relay_tcp(ctx, target, stream, Vec::new()).await
+    relay_tcp(ctx, target, stream, leftover).await
 }
 
-async fn socks5_read_request(stream: &mut TcpStream) -> io::Result<Option<TargetAddr>> {
+async fn socks5_read_request(
+    stream: &mut TcpStream,
+    after_ver: &[u8],
+) -> io::Result<Option<(TargetAddr, Vec<u8>)>> {
+    let mut reader = PrefixedReader::new(after_ver, stream);
+
     let mut nmethods = [0u8; 1];
-    stream.read_exact(&mut nmethods).await?;
-    let mut methods = vec![0u8; nmethods[0] as usize];
-    stream.read_exact(&mut methods).await?;
-    if !methods.contains(&0x00) {
-        let _ = stream.write_all(&[0x05, 0xff]).await;
+    reader.read_exact(&mut nmethods).await?;
+    let mlen = nmethods[0] as usize;
+    let mut methods = [0u8; 255];
+    reader.read_exact(&mut methods[..mlen]).await?;
+    if !methods[..mlen].contains(&0x00) {
+        let _ = reader.stream.write_all(&[0x05, 0xff]).await;
         return Ok(None);
     }
-    stream.write_all(&[0x05, 0x00]).await?;
+    reader.stream.write_all(&[0x05, 0x00]).await?;
 
     let mut hdr = [0u8; 4];
-    stream.read_exact(&mut hdr).await?;
+    reader.read_exact(&mut hdr).await?;
     if hdr[0] != 0x05 || hdr[1] != 0x01 {
-        let _ = stream
+        let _ = reader
+            .stream
             .write_all(&[0x05, 0x07, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
             .await;
         return Ok(None);
@@ -90,7 +143,7 @@ async fn socks5_read_request(stream: &mut TcpStream) -> io::Result<Option<Target
     let target = match hdr[3] {
         0x01 => {
             let mut b = [0u8; 6];
-            stream.read_exact(&mut b).await?;
+            reader.read_exact(&mut b).await?;
             TargetAddr::Ip(SocketAddr::new(
                 IpAddr::V4(Ipv4Addr::new(b[0], b[1], b[2], b[3])),
                 u16::from_be_bytes([b[4], b[5]]),
@@ -98,7 +151,7 @@ async fn socks5_read_request(stream: &mut TcpStream) -> io::Result<Option<Target
         }
         0x04 => {
             let mut b = [0u8; 18];
-            stream.read_exact(&mut b).await?;
+            reader.read_exact(&mut b).await?;
             let mut oct = [0u8; 16];
             oct.copy_from_slice(&b[..16]);
             TargetAddr::Ip(SocketAddr::new(
@@ -108,38 +161,42 @@ async fn socks5_read_request(stream: &mut TcpStream) -> io::Result<Option<Target
         }
         0x03 => {
             let mut len = [0u8; 1];
-            stream.read_exact(&mut len).await?;
+            reader.read_exact(&mut len).await?;
             if len[0] == 0 {
-                let _ = stream
+                let _ = reader
+                    .stream
                     .write_all(&[0x05, 0x01, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
                     .await;
                 return Ok(None);
             }
-            let mut dom = vec![0u8; len[0] as usize];
-            stream.read_exact(&mut dom).await?;
+            let dlen = len[0] as usize;
+            let mut dom = [0u8; 255];
+            reader.read_exact(&mut dom[..dlen]).await?;
             let mut p = [0u8; 2];
-            stream.read_exact(&mut p).await?;
+            reader.read_exact(&mut p).await?;
             TargetAddr::Domain(
-                String::from_utf8_lossy(&dom).into_owned(),
+                String::from_utf8_lossy(&dom[..dlen]).into_owned(),
                 u16::from_be_bytes(p),
             )
         }
         _ => {
-            let _ = stream
+            let _ = reader
+                .stream
                 .write_all(&[0x05, 0x08, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
                 .await;
             return Ok(None);
         }
     };
-    Ok(Some(target))
+    let leftover = reader.remaining().to_vec();
+    Ok(Some((target, leftover)))
 }
 
 async fn handle_http(
     ctx: Arc<RouterContext>,
     mut stream: TcpStream,
-    first_byte: u8,
+    initial: &[u8],
 ) -> io::Result<()> {
-    let mut buf = vec![first_byte];
+    let mut buf = initial.to_vec();
     let mut tmp = [0u8; 2048];
     let deadline = Instant::now() + HANDSHAKE_TIMEOUT;
     let hdr_end = loop {
@@ -349,4 +406,98 @@ fn parse_host_port(raw: &str, default_port: u16) -> (String, u16) {
         };
     }
     (raw.to_string(), default_port)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{AppConfig, RoutingMode};
+    use crate::dns::SplitDnsService;
+    use crate::inbound::{DirectDnsCache, TrafficStats, UpstreamManager};
+    use crate::log_buf::LogStore;
+    use crate::router::RuleEngine;
+    use std::sync::RwLock;
+
+    fn make_mixed_test_ctx() -> Arc<RouterContext> {
+        let cfg = AppConfig {
+            routing_mode: RoutingMode::Direct,
+            ..Default::default()
+        };
+        let empty_dir = std::env::temp_dir().join(format!(
+            "naive_mixed_test_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let rules = Arc::new(RwLock::new(RuleEngine::build(&cfg, &empty_dir, &[])));
+        let logs = LogStore::new(32);
+        let upstream = UpstreamManager::new("127.0.0.1:1".to_string(), None, false, logs.clone());
+        let up_dns = upstream.clone();
+        let dns = SplitDnsService::new(
+            cfg.dns.clone(),
+            0,
+            rules.clone(),
+            Arc::new(move || up_dns.active_socks()),
+        );
+        Arc::new(RouterContext {
+            cfg,
+            rules,
+            dns,
+            direct_dns_cache: DirectDnsCache::new(),
+            upstream,
+            stats: Arc::new(TrafficStats::default()),
+            logs,
+            so_mark: 0,
+        })
+    }
+
+    #[tokio::test]
+    async fn mixed_socks5_handles_pipelined_greeting_connect_and_payload_in_single_read() {
+        let echo_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let echo_addr = echo_listener.local_addr().unwrap();
+        let echo_task = tokio::spawn(async move {
+            let (mut sock, _) = echo_listener.accept().await.unwrap();
+            let mut buf = [0u8; 11];
+            sock.read_exact(&mut buf).await.unwrap();
+            assert_eq!(&buf, b"hello-world");
+            sock.write_all(b"pong!").await.unwrap();
+        });
+
+        let mixed_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mixed_addr = mixed_listener.local_addr().unwrap();
+        let ctx = make_mixed_test_ctx();
+        let srv_task = tokio::spawn(serve_mixed_listener(ctx, mixed_listener));
+
+        let mut client = TcpStream::connect(mixed_addr).await.unwrap();
+        let ip_bytes = match echo_addr.ip() {
+            IpAddr::V4(v4) => v4.octets(),
+            _ => unreachable!(),
+        };
+        // Send greeting + CONNECT + initial payload in ONE pipelined write!
+        let mut pipelined = Vec::new();
+        pipelined.extend_from_slice(&[0x05, 0x01, 0x00]); // greeting
+        pipelined.extend_from_slice(&[0x05, 0x01, 0x00, 0x01]); // CONNECT IPv4
+        pipelined.extend_from_slice(&ip_bytes);
+        pipelined.extend_from_slice(&echo_addr.port().to_be_bytes());
+        pipelined.extend_from_slice(b"hello-world"); // early payload
+        client.write_all(&pipelined).await.unwrap();
+
+        let mut greet_reply = [0u8; 2];
+        client.read_exact(&mut greet_reply).await.unwrap();
+        assert_eq!(greet_reply, [0x05, 0x00]);
+
+        let mut conn_reply = [0u8; 10];
+        client.read_exact(&mut conn_reply).await.unwrap();
+        assert_eq!(conn_reply[0], 0x05);
+        assert_eq!(conn_reply[1], 0x00);
+
+        let mut data = [0u8; 5];
+        client.read_exact(&mut data).await.unwrap();
+        assert_eq!(&data, b"pong!");
+
+        echo_task.await.unwrap();
+        srv_task.abort();
+    }
 }

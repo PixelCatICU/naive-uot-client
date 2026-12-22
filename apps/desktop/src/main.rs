@@ -15,15 +15,38 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use tray::TrayHandles;
+use tray_icon::menu::MenuEvent;
 use tun_desktop::{open_desktop_tun, DesktopTunGuard};
 
 type GuiSlot = Rc<RefCell<Option<(MainWindow, slint::Timer)>>>;
+
+struct TrayActionCtx {
+    tray: Rc<TrayHandles>,
+    gui: GuiSlot,
+    has_tray: Rc<Cell<bool>>,
+    ctrl: Arc<EngineController>,
+    bridge: Arc<DesktopBridge>,
+    rt: Arc<tokio::runtime::Runtime>,
+    proxy_busy: Arc<AtomicBool>,
+}
+
+struct AtomicResetGuard(Arc<AtomicBool>);
+
+impl Drop for AtomicResetGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
 
 thread_local! {
     /// Main-thread handle to the active GUI window & live refresh timer, enabling
     /// `slint::invoke_from_event_loop` callbacks to safely drop or update the window
     /// without requiring `MainWindow` to be `Send`.
     static MAIN_GUI_SLOT: RefCell<Option<GuiSlot>> = const { RefCell::new(None) };
+
+    /// Main-thread handle to the active tray & controller context for event-driven menu callbacks.
+    static MAIN_TRAY_CTX: RefCell<Option<TrayActionCtx>> = const { RefCell::new(None) };
 }
 
 static GUI_GENERATION: AtomicU64 = AtomicU64::new(0);
@@ -167,6 +190,212 @@ fn open_or_show_main_window(
     Ok(())
 }
 
+/// Synchronize tray visual state and (only when `config_revision` changed) rebuild the node submenu.
+fn sync_tray_snapshot(tray: &TrayHandles, ctrl: &EngineController) {
+    let (running, routing_mode, show_tray_speed, config_rev, bytes_up, bytes_down) =
+        ctrl.tray_snapshot_sync();
+    tray.sync_state(
+        running,
+        routing_mode,
+        show_tray_speed,
+        bytes_up,
+        bytes_down,
+    );
+    if tray.needs_nodes_sync(config_rev) {
+        let (active_id, nodes) = ctrl.tray_nodes_snapshot();
+        tray.sync_nodes(config_rev, &active_id, &nodes);
+    }
+}
+
+/// Event-driven handler invoked on the Slint UI thread whenever any tray menu item is activated.
+fn handle_tray_menu_event(ev: MenuEvent) {
+    MAIN_TRAY_CTX.with(|cell| {
+        let borrow = cell.borrow();
+        let Some(ctx) = borrow.as_ref() else {
+            return;
+        };
+        let t = &ctx.tray;
+        let gui = &ctx.gui;
+        let ht = &ctx.has_tray;
+        let c = &ctx.ctrl;
+        let b = &ctx.bridge;
+        let r = &ctx.rt;
+
+        if ev.id == t.id_show {
+            let _ = open_or_show_main_window(gui, c, r, b, ht);
+        } else if ev.id == t.id_toggle {
+            if ctx
+                .proxy_busy
+                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                .is_err()
+            {
+                if let Some((ref win, _)) = *gui.borrow() {
+                    win.set_toast_message("代理操作正在进行中，请稍候…".into());
+                }
+                return;
+            }
+            let c2 = c.clone();
+            let b2 = b.clone();
+            let busy = ctx.proxy_busy.clone();
+            r.spawn_blocking(move || {
+                let _busy_guard = AtomicResetGuard(busy);
+                let msg = if c2.is_running_sync() {
+                    b2.stop_proxy(c2.clone());
+                    "总开关已关闭，系统网络已恢复直连。".to_string()
+                } else {
+                    match b2.start_proxy(c2.clone()) {
+                        Ok(()) => "代理服务已启动！".to_string(),
+                        Err(e) => format!("启动失败：{e}"),
+                    }
+                };
+                let _ = slint::invoke_from_event_loop(move || {
+                    MAIN_GUI_SLOT.with(|cell| {
+                        if let Some(slot) = cell.borrow().as_ref() {
+                            if let Some((ref win, _)) = *slot.borrow() {
+                                win.set_toast_message(msg.into());
+                                sync_live_ui(win, &c2);
+                            }
+                        }
+                    });
+                    MAIN_TRAY_CTX.with(|cell| {
+                        if let Some(tctx) = cell.borrow().as_ref() {
+                            sync_tray_snapshot(&tctx.tray, &tctx.ctrl);
+                        }
+                    });
+                });
+            });
+        } else if ev.id == t.id_toggle_speed {
+            let next_show = !c.config().show_tray_speed;
+            match c.update_config(|cfg| cfg.show_tray_speed = next_show) {
+                Ok(updated) => {
+                    sync_tray_snapshot(t, c);
+                    if let Some((ref win, _)) = *gui.borrow() {
+                        sync_static_ui(win, c);
+                        win.set_toast_message(
+                            if updated.show_tray_speed {
+                                "已开启状态栏实时网速显示"
+                            } else {
+                                "已关闭状态栏实时网速显示"
+                            }
+                            .into(),
+                        );
+                    }
+                }
+                Err(e) => {
+                    t.sync_speed_checkbox(c.config().show_tray_speed);
+                    if let Some((ref win, _)) = *gui.borrow() {
+                        win.set_toast_message(format!("保存状态栏网速设置失败：{e}").into());
+                    }
+                }
+            }
+        } else if ev.id == t.id_bypass_cn
+            || ev.id == t.id_global
+            || ev.id == t.id_proxy_foreign
+        {
+            let mode = if ev.id == t.id_global {
+                RoutingMode::Global
+            } else if ev.id == t.id_proxy_foreign {
+                RoutingMode::ProxyForeign
+            } else {
+                RoutingMode::BypassCn
+            };
+            if c.set_routing_mode_live(mode).is_ok() {
+                // Unconditionally re-assert checkmarks because AppKit auto-toggles CheckMenuItem on click.
+                t.sync_mode_checkmarks(mode);
+                sync_tray_snapshot(t, c);
+                if let Some((ref win, _)) = *gui.borrow() {
+                    win.set_routing_mode(mode.as_str().into());
+                    win.set_toast_message(
+                        format!(
+                            "已通过托盘切换分流模式：{}",
+                            tray::routing_mode_tray_label(mode)
+                        )
+                        .into(),
+                    );
+                }
+            } else {
+                t.sync_mode_checkmarks(c.config().routing_mode);
+            }
+        } else if ev.id == t.id_quit {
+            b.stop_proxy(c.clone());
+            let _ = slint::quit_event_loop();
+        } else if let Some(target_node_id) = t.node_id_for_menu_id(&ev.id) {
+            let prev_active = c.config().active_node_id.clone();
+            if prev_active == target_node_id {
+                // Already active: restore checkmark after AppKit auto-toggle.
+                t.set_active_node_checked(&target_node_id);
+                return;
+            }
+            match c.update_config(|cfg| cfg.active_node_id = target_node_id.clone()) {
+                Ok(updated) => {
+                    let rev = c.config_revision();
+                    let (active_id, nodes) = c.tray_nodes_snapshot();
+                    t.sync_nodes(rev, &active_id, &nodes);
+                    let node_label = updated
+                        .active_node()
+                        .map(|n| n.display_label())
+                        .unwrap_or_else(|| target_node_id.clone());
+
+                    if let Some((ref win, _)) = *gui.borrow() {
+                        sync_static_ui(win, c);
+                        sync_live_ui(win, c);
+                    }
+
+                    if c.is_running_sync() {
+                        if ctx
+                            .proxy_busy
+                            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                            .is_err()
+                        {
+                            if let Some((ref win, _)) = *gui.borrow() {
+                                win.set_toast_message("代理正在切换中，请稍候…".into());
+                            }
+                            return;
+                        }
+                        if let Some((ref win, _)) = *gui.borrow() {
+                            win.set_toast_message(format!("正在切换至节点：{node_label}…").into());
+                        }
+                        let c2 = c.clone();
+                        let b2 = b.clone();
+                        let busy = ctx.proxy_busy.clone();
+                        r.spawn_blocking(move || {
+                            let _busy_guard = AtomicResetGuard(busy);
+                            let msg = match b2.start_proxy(c2.clone()) {
+                                Ok(()) => format!("已切换节点并重启代理：{node_label}"),
+                                Err(e) => format!("切换节点重启代理失败：{e}"),
+                            };
+                            let _ = slint::invoke_from_event_loop(move || {
+                                MAIN_GUI_SLOT.with(|cell| {
+                                    if let Some(slot) = cell.borrow().as_ref() {
+                                        if let Some((ref win, _)) = *slot.borrow() {
+                                            win.set_toast_message(msg.into());
+                                            sync_static_ui(win, &c2);
+                                            sync_live_ui(win, &c2);
+                                        }
+                                    }
+                                });
+                                MAIN_TRAY_CTX.with(|cell| {
+                                    if let Some(tctx) = cell.borrow().as_ref() {
+                                        sync_tray_snapshot(&tctx.tray, &tctx.ctrl);
+                                    }
+                                });
+                            });
+                        });
+                    } else if let Some((ref win, _)) = *gui.borrow() {
+                        win.set_toast_message(format!("已选择节点：{node_label}").into());
+                    }
+                }
+                Err(e) => {
+                    t.set_active_node_checked(&prev_active);
+                    if let Some((ref win, _)) = *gui.borrow() {
+                        win.set_toast_message(format!("保存节点切换失败：{e}").into());
+                    }
+                }
+            }
+        }
+    });
+}
+
 struct DesktopBridge {
     rt: Arc<tokio::runtime::Runtime>,
     tun_guard: Mutex<Option<DesktopTunGuard>>,
@@ -218,7 +447,10 @@ impl PlatformBridge for DesktopBridge {
                 Err(e) => {
                     ctrl.logs().push(
                         LogCategory::Router,
-                        format!("系统代理自动配置失败（可手动配置 127.0.0.1:{}）：{e}", cfg.mixed_port),
+                        format!(
+                            "系统代理自动配置失败（可手动配置 127.0.0.1:{}）：{e}",
+                            cfg.mixed_port
+                        ),
                     );
                 }
             }
@@ -289,9 +521,12 @@ fn spawn_signal_cleanup(
 }
 
 fn main() {
+    let worker_threads = std::thread::available_parallelism()
+        .map(|n| n.get().clamp(2, 4))
+        .unwrap_or(4);
     let rt = Arc::new(
         tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
+            .worker_threads(worker_threads)
             .enable_all()
             .build()
             .expect("build Tokio runtime"),
@@ -317,119 +552,50 @@ fn main() {
     open_or_show_main_window(&gui_slot, &ctrl, &rt, &bridge, &has_tray)
         .expect("build Slint MainWindow");
 
-    // Native System Tray & menu event polling
+    // Native System Tray: event-driven menu clicks + 1 Hz (1000ms) speed/state sync timer.
     let init_cfg = ctrl.config();
-    let tray_opt = tray::create_system_tray(init_cfg.routing_mode, init_cfg.show_tray_speed).ok();
+    let tray_opt = tray::create_system_tray(init_cfg.routing_mode, init_cfg.show_tray_speed)
+        .ok()
+        .map(Rc::new);
     has_tray.set(tray_opt.is_some());
 
     let tray_timer = slint::Timer::default();
     if let Some(t) = tray_opt {
-        let gui = gui_slot.clone();
-        let ht = has_tray.clone();
-        let c = ctrl.clone();
-        let b = bridge.clone();
-        let r = rt.clone();
-        tray_timer.start(slint::TimerMode::Repeated, Duration::from_millis(100), move || {
-            let (running, routing_mode, show_tray_speed, bytes_up, bytes_down) =
-                c.tray_snapshot_sync();
-            t.sync_state(
-                running,
-                routing_mode,
-                show_tray_speed,
-                bytes_up,
-                bytes_down,
-            );
-            while let Some(ev) = tray::try_recv_menu_event() {
-                if ev.id == t.id_show {
-                    let _ = open_or_show_main_window(&gui, &c, &r, &b, &ht);
-                } else if ev.id == t.id_toggle {
-                    let c2 = c.clone();
-                    let b2 = b.clone();
-                    r.spawn_blocking(move || {
-                        let msg = if c2.is_running_sync() {
-                            b2.stop_proxy(c2.clone());
-                            "总开关已关闭，系统网络已恢复直连。".to_string()
-                        } else {
-                            match b2.start_proxy(c2.clone()) {
-                                Ok(()) => "代理服务已启动！".to_string(),
-                                Err(e) => format!("启动失败：{e}"),
-                            }
-                        };
-                        let _ = slint::invoke_from_event_loop(move || {
-                            MAIN_GUI_SLOT.with(|cell| {
-                                if let Some(slot) = cell.borrow().as_ref() {
-                                    if let Some((ref win, _)) = *slot.borrow() {
-                                        win.set_toast_message(msg.into());
-                                        sync_live_ui(win, &c2);
-                                    }
-                                }
-                            });
-                        });
-                    });
-                } else if ev.id == t.id_toggle_speed {
-                    let next_show = !c.config().show_tray_speed;
-                    match c.update_config(|cfg| cfg.show_tray_speed = next_show) {
-                        Ok(updated) => {
-                            let (running, routing_mode, show_tray_speed, bytes_up, bytes_down) =
-                                c.tray_snapshot_sync();
-                            t.sync_state(
-                                running,
-                                routing_mode,
-                                show_tray_speed,
-                                bytes_up,
-                                bytes_down,
-                            );
-                            if let Some((ref win, _)) = *gui.borrow() {
-                                sync_static_ui(win, &c);
-                                win.set_toast_message(
-                                    if updated.show_tray_speed {
-                                        "已开启状态栏实时网速显示"
-                                    } else {
-                                        "已关闭状态栏实时网速显示"
-                                    }
-                                    .into(),
-                                );
-                            }
-                        }
-                        Err(e) => {
-                            t.sync_speed_checkbox(c.config().show_tray_speed);
-                            if let Some((ref win, _)) = *gui.borrow() {
-                                win.set_toast_message(format!("保存状态栏网速设置失败：{e}").into());
-                            }
-                        }
-                    }
-                } else if ev.id == t.id_bypass_cn
-                    || ev.id == t.id_global
-                    || ev.id == t.id_proxy_foreign
-                {
-                    let mode = if ev.id == t.id_global {
-                        RoutingMode::Global
-                    } else if ev.id == t.id_proxy_foreign {
-                        RoutingMode::ProxyForeign
-                    } else {
-                        RoutingMode::BypassCn
-                    };
-                    if c.set_routing_mode_live(mode).is_ok() {
-                        let (running, routing_mode, show_speed, bytes_up, bytes_down) =
-                            c.tray_snapshot_sync();
-                        t.sync_state(running, routing_mode, show_speed, bytes_up, bytes_down);
-                        if let Some((ref win, _)) = *gui.borrow() {
-                            win.set_routing_mode(mode.as_str().into());
-                            win.set_toast_message(
-                                format!("已通过托盘切换分流模式：{}", mode.as_str()).into(),
-                            );
-                        }
-                    }
-                } else if ev.id == t.id_quit {
-                    b.stop_proxy(c.clone());
-                    let _ = slint::quit_event_loop();
-                }
-            }
+        sync_tray_snapshot(&t, &ctrl);
+
+        MAIN_TRAY_CTX.with(|cell| {
+            *cell.borrow_mut() = Some(TrayActionCtx {
+                tray: t.clone(),
+                gui: gui_slot.clone(),
+                has_tray: has_tray.clone(),
+                ctrl: ctrl.clone(),
+                bridge: bridge.clone(),
+                rt: rt.clone(),
+                proxy_busy: Arc::new(AtomicBool::new(false)),
+            });
         });
+
+        tray::set_menu_event_handler(move |ev| {
+            let _ = slint::invoke_from_event_loop(move || {
+                handle_tray_menu_event(ev);
+            });
+        });
+
+        let c = ctrl.clone();
+        tray_timer.start(
+            slint::TimerMode::Repeated,
+            Duration::from_millis(1000),
+            move || {
+                sync_tray_snapshot(&t, &c);
+            },
+        );
     }
 
     let _ = slint::run_event_loop_until_quit();
     tray_timer.stop();
+    MAIN_TRAY_CTX.with(|cell| {
+        *cell.borrow_mut() = None;
+    });
     if let Some((w, timer)) = gui_slot.borrow_mut().take() {
         timer.stop();
         let _ = w.hide();

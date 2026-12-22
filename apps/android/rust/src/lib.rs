@@ -36,9 +36,12 @@ struct TunBridgeHandle {
 fn get_rt() -> Arc<tokio::runtime::Runtime> {
     RUNTIME
         .get_or_init(|| {
+            let workers = std::thread::available_parallelism()
+                .map(|n| n.get().clamp(2, 4))
+                .unwrap_or(2);
             Arc::new(
                 tokio::runtime::Builder::new_multi_thread()
-                    .worker_threads(2)
+                    .worker_threads(workers)
                     .enable_all()
                     .build()
                     .expect("Tokio runtime"),
