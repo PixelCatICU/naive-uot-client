@@ -800,7 +800,7 @@ export component MainWindow inherits Window {
     in-out property <string> stat-uptime: "0s";
     in-out property <string> rule-summary: "大陆域名: 0 | IP: 0/0 | GFWList: 0 | 广告: 0";
     in-out property <string> naive-version: "检测中...";
-    in-out property <string> app-version: "v1.0.6";
+    in-out property <string> app-version: "v1.0.7";
     in-out property <string> probe-cn: "未测";
     in-out property <string> probe-tcp: "未测";
     in-out property <string> probe-uot: "未测";
@@ -907,6 +907,7 @@ export component MainWindow inherits Window {
     callback delete-node(string);
 
     callback save-settings();
+    callback toggle-close-to-tray(bool);
     callback toggle-tray-speed(bool);
     callback pick-android-apps();
     callback export-backup();
@@ -2967,10 +2968,54 @@ export component MainWindow inherits Window {
                             GroupedCard {
                                 VerticalLayout {
                                     if !root.is-android: VerticalLayout {
-                                        SettingSwitchRow {
-                                            title: "关闭窗口时最小化到系统托盘";
-                                            subtitle: "后台常驻极低内存，随时从托盘切换模式";
-                                            checked <=> root.opt-close-to-tray;
+                                        Rectangle {
+                                            background: close-tray-ta.has-hover ? StudioTheme.card-hover : transparent;
+
+                                            close-tray-ta := TouchArea {
+                                                clicked => {
+                                                    root.opt-close-to-tray = !root.opt-close-to-tray;
+                                                    root.toggle-close-to-tray(root.opt-close-to-tray);
+                                                }
+                                            }
+
+                                            HorizontalLayout {
+                                                padding-left: 12px;
+                                                padding-right: 12px;
+                                                padding-top: 8px;
+                                                padding-bottom: 8px;
+                                                spacing: 10px;
+                                                alignment: space-between;
+
+                                                VerticalLayout {
+                                                    horizontal-stretch: 1;
+                                                    min-width: 0px;
+                                                    spacing: 1px;
+                                                    alignment: center;
+
+                                                    Text {
+                                                        text: "关闭窗口时隐藏 Dock / 任务栏图标";
+                                                        color: StudioTheme.text-primary;
+                                                        font-size: 12.5px;
+                                                        font-weight: 500;
+                                                        wrap: word-wrap;
+                                                    }
+                                                    Text {
+                                                        text: "关闭界面后始终保持状态栏后台运行，需从状态栏点退出才真正关闭";
+                                                        color: StudioTheme.text-secondary;
+                                                        font-size: 11px;
+                                                        wrap: word-wrap;
+                                                    }
+                                                }
+
+                                                VerticalLayout {
+                                                    alignment: center;
+                                                    MacSwitch {
+                                                        checked <=> root.opt-close-to-tray;
+                                                        controlled: false;
+                                                        toggled(v) => { root.toggle-close-to-tray(v); }
+                                                    }
+                                                }
+                                            }
                                         }
                                         Hairline {}
                                         Rectangle {

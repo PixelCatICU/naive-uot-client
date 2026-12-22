@@ -88,14 +88,22 @@ impl RuleEngine {
             engine.server_ips.insert_cidr_str(&ip.to_string());
         }
 
-        if cfg.rules.enable_chinalist {
+        // Load large routing rulesets on-demand strictly according to the active RoutingMode
+        // so unused rule databases never consume RAM until switched to.
+        let need_china = matches!(
+            cfg.routing_mode,
+            RoutingMode::BypassCn | RoutingMode::BypassCnIp
+        );
+        let need_gfw = matches!(cfg.routing_mode, RoutingMode::ProxyForeign);
+
+        if need_china && cfg.rules.enable_chinalist {
             engine.chinalist.load_file(rules_dir.join("chinalist.txt"));
         }
-        if cfg.rules.enable_chnroute {
+        if need_china && cfg.rules.enable_chnroute {
             engine.chnroute.load_file(rules_dir.join("chnroute.txt"));
             engine.chnroute.load_file(rules_dir.join("chnroute6.txt"));
         }
-        if cfg.rules.enable_gfwlist {
+        if need_gfw && cfg.rules.enable_gfwlist {
             engine.gfwlist.load_file(rules_dir.join("gfwlist.txt"));
         }
         if cfg.rules.enable_adblock && cfg.dns.adblock_enabled {
@@ -143,13 +151,19 @@ impl RuleEngine {
             );
         }
 
-        // Compact all domain matchers into flat sorted byte arenas to minimize RAM
+        // Compact all domain matchers and IP interval sets into minimal flat buffers
         engine.server_domains.compact();
         engine.block_domains.compact();
         engine.direct_domains.compact();
         engine.proxy_domains.compact();
         engine.chinalist.compact();
         engine.gfwlist.compact();
+
+        engine.server_ips.compact();
+        engine.block_ips.compact();
+        engine.direct_ips.compact();
+        engine.proxy_ips.compact();
+        engine.chnroute.compact();
 
         engine.stats = RuleStats {
             chinalist_domains: engine.chinalist.len(),
@@ -164,6 +178,7 @@ impl RuleEngine {
             block_domains: engine.block_domains.len(),
             block_ips: engine.block_ips.len(),
         };
+        crate::mem::release_unused_memory_to_os();
         engine
     }
 
@@ -330,5 +345,83 @@ fn load_mixed_file<P: AsRef<Path>>(
         if !ips.insert_cidr_str(l) {
             domains.add_rule_line(l);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::Ipv4Addr;
+
+    #[test]
+    fn on_demand_ruleset_loading_respects_routing_mode() {
+        let dir = std::env::temp_dir().join(format!(
+            "naive_ondemand_rules_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("chinalist.txt"), "baidu.com\nqq.com\n").unwrap();
+        std::fs::write(dir.join("chnroute.txt"), "223.5.5.0/24\n").unwrap();
+        std::fs::write(dir.join("chnroute6.txt"), "240e::/32\n").unwrap();
+        std::fs::write(dir.join("gfwlist.txt"), "google.com\nyoutube.com\n").unwrap();
+        std::fs::write(dir.join("adblock.txt"), "ads.tracker.test\n").unwrap();
+        std::fs::write(dir.join("custom_direct.txt"), "my-direct.test\n").unwrap();
+        std::fs::write(dir.join("custom_proxy.txt"), "my-proxy.test\n").unwrap();
+
+        // 1. Global mode: skips chinalist, chnroute/chnroute6, and gfwlist; keeps adblock/custom
+        let cfg_global = AppConfig {
+            routing_mode: RoutingMode::Global,
+            ..Default::default()
+        };
+        let eng_global = RuleEngine::build(&cfg_global, &dir, &[]);
+        let st_g = eng_global.stats();
+        assert_eq!(st_g.chinalist_domains, 0);
+        assert_eq!(st_g.chnroute_v4, 0);
+        assert_eq!(st_g.chnroute_v6, 0);
+        assert_eq!(st_g.gfwlist_domains, 0);
+        assert_eq!(st_g.adblock_domains, 1);
+        assert_eq!(st_g.direct_domains, 1);
+        assert_eq!(st_g.proxy_domains, 1);
+        assert_eq!(eng_global.decide(Some("baidu.com"), None, false, 443), Action::Proxy);
+        assert_eq!(eng_global.decide(Some("ads.tracker.test"), None, false, 443), Action::Block);
+        assert_eq!(eng_global.decide(Some("my-direct.test"), None, false, 443), Action::Direct);
+
+        // 2. BypassCn mode: loads chinalist + chnroute/chnroute6, skips gfwlist
+        let cfg_cn = AppConfig {
+            routing_mode: RoutingMode::BypassCn,
+            ..Default::default()
+        };
+        let eng_cn = RuleEngine::build(&cfg_cn, &dir, &[]);
+        let st_cn = eng_cn.stats();
+        assert_eq!(st_cn.chinalist_domains, 2);
+        assert_eq!(st_cn.chnroute_v4, 1);
+        assert_eq!(st_cn.chnroute_v6, 1);
+        assert_eq!(st_cn.gfwlist_domains, 0);
+        assert_eq!(eng_cn.decide(Some("www.baidu.com"), None, false, 443), Action::Direct);
+        assert_eq!(
+            eng_cn.decide(None, Some(IpAddr::V4(Ipv4Addr::new(223, 5, 5, 5))), false, 443),
+            Action::Direct
+        );
+        assert_eq!(eng_cn.decide(Some("google.com"), None, false, 443), Action::Proxy);
+
+        // 3. ProxyForeign mode: loads gfwlist, skips chinalist & chnroute/chnroute6
+        let cfg_gfw = AppConfig {
+            routing_mode: RoutingMode::ProxyForeign,
+            ..Default::default()
+        };
+        let eng_gfw = RuleEngine::build(&cfg_gfw, &dir, &[]);
+        let st_gfw = eng_gfw.stats();
+        assert_eq!(st_gfw.chinalist_domains, 0);
+        assert_eq!(st_gfw.chnroute_v4, 0);
+        assert_eq!(st_gfw.chnroute_v6, 0);
+        assert_eq!(st_gfw.gfwlist_domains, 2);
+        assert_eq!(eng_gfw.decide(Some("www.google.com"), None, false, 443), Action::Proxy);
+        assert_eq!(eng_gfw.decide(Some("www.baidu.com"), None, false, 443), Action::Direct);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

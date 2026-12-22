@@ -28,7 +28,75 @@ thread_local! {
 
 static GUI_GENERATION: AtomicU64 = AtomicU64::new(0);
 
-/// Show existing GUI window or lazily recreate `(MainWindow, slint::Timer)` after close-to-tray destruction.
+#[cfg(target_os = "macos")]
+mod macos_dock {
+    use std::ffi::{c_char, c_void};
+
+    /// `NSApplicationActivationPolicyRegular` (0): normal Dock icon + menu bar.
+    const NS_APPLICATION_ACTIVATION_POLICY_REGULAR: isize = 0;
+    /// `NSApplicationActivationPolicyAccessory` (1): hidden from Dock while top status bar stays active.
+    const NS_APPLICATION_ACTIVATION_POLICY_ACCESSORY: isize = 1;
+
+    #[link(name = "AppKit", kind = "framework")]
+    #[link(name = "objc", kind = "dylib")]
+    extern "C" {
+        fn objc_getClass(name: *const c_char) -> *mut c_void;
+        fn sel_registerName(name: *const c_char) -> *mut c_void;
+        fn objc_msgSend();
+    }
+
+    unsafe fn shared_ns_application() -> *mut c_void {
+        let cls = objc_getClass(c"NSApplication".as_ptr());
+        if cls.is_null() {
+            return std::ptr::null_mut();
+        }
+        let sel_shared = sel_registerName(c"sharedApplication".as_ptr());
+        let msg_shared: extern "C" fn(*mut c_void, *mut c_void) -> *mut c_void =
+            std::mem::transmute(objc_msgSend as *const ());
+        msg_shared(cls, sel_shared)
+    }
+
+    /// Bring the macOS application to the foreground (safe on AppKit main thread).
+    pub fn activate_app_foreground() {
+        unsafe {
+            let app = shared_ns_application();
+            if app.is_null() {
+                return;
+            }
+            let sel_activate = sel_registerName(c"activateIgnoringOtherApps:".as_ptr());
+            let msg_activate: extern "C" fn(*mut c_void, *mut c_void, i8) =
+                std::mem::transmute(objc_msgSend as *const ());
+            msg_activate(app, sel_activate, 1);
+        }
+    }
+
+    /// Switch macOS Dock (`任务栏`) visibility between `Regular` (`0`, Dock + foreground)
+    /// and `Accessory` (`1`, hidden from Dock while `NSStatusItem` menu bar stays active).
+    ///
+    /// Must be called on the macOS AppKit main thread.
+    pub fn set_macos_dock_visible(visible: bool) {
+        unsafe {
+            let app = shared_ns_application();
+            if app.is_null() {
+                return;
+            }
+            let policy = if visible {
+                NS_APPLICATION_ACTIVATION_POLICY_REGULAR
+            } else {
+                NS_APPLICATION_ACTIVATION_POLICY_ACCESSORY
+            };
+            let sel_set_policy = sel_registerName(c"setActivationPolicy:".as_ptr());
+            let msg_set_policy: extern "C" fn(*mut c_void, *mut c_void, isize) -> i8 =
+                std::mem::transmute(objc_msgSend as *const ());
+            let _ = msg_set_policy(app, sel_set_policy, policy);
+            if visible {
+                activate_app_foreground();
+            }
+        }
+    }
+}
+
+/// Show existing GUI window or lazily recreate `(MainWindow, slint::Timer)` after closing to background.
 fn open_or_show_main_window(
     gui_slot: &GuiSlot,
     ctrl: &Arc<EngineController>,
@@ -36,24 +104,33 @@ fn open_or_show_main_window(
     bridge: &Arc<DesktopBridge>,
     has_tray: &Rc<Cell<bool>>,
 ) -> Result<(), slint::PlatformError> {
+    #[cfg(target_os = "macos")]
+    macos_dock::set_macos_dock_visible(true);
+
     if let Some((ref win, _)) = *gui_slot.borrow() {
         sync_live_ui(win, ctrl);
         let _ = win.show();
+        #[cfg(target_os = "macos")]
+        macos_dock::activate_app_foreground();
         return Ok(());
     }
 
     let (win, live_timer) = build_main_window(ctrl.clone(), rt.clone(), bridge.clone())?;
     let my_gen = GUI_GENERATION.fetch_add(1, Ordering::AcqRel) + 1;
 
-    // Close-to-tray behavior: when close_to_tray is enabled AND tray exists, hide the window
-    // and destroy `(MainWindow, live_timer)` on the next event-loop tick to free Slint's widget
-    // tree, software framebuffer, and UI timer while keeping the proxy & tray running cleanly.
+    // Closing the main window (`×` / `Cmd+W`) NEVER quits the app or stops the proxy when the
+    // system tray exists: it always hides & destroys `(MainWindow, live_timer)` to free GUI
+    // memory while keeping the proxy engine & status bar running in the background. Only the
+    // tray "退出并还原系统代理" action (or OS signals / no-tray fallback) stops & exits.
+    // On macOS, `close_to_tray` controls whether the Dock icon also hides (`Accessory` policy).
     {
         let c = ctrl.clone();
         let b = bridge.clone();
         let ht = has_tray.clone();
         win.window().on_close_requested(move || {
-            if c.config().close_to_tray && ht.get() {
+            if ht.get() {
+                #[cfg(target_os = "macos")]
+                let hide_dock = c.config().close_to_tray;
                 let _ = slint::invoke_from_event_loop(move || {
                     if GUI_GENERATION.load(Ordering::Acquire) != my_gen {
                         return;
@@ -65,9 +142,14 @@ fn open_or_show_main_window(
                                 let _ = w.hide();
                                 drop(timer);
                                 drop(w);
+                                naive_core::mem::release_unused_memory_to_os();
                             }
                         }
                     });
+                    #[cfg(target_os = "macos")]
+                    if hide_dock {
+                        macos_dock::set_macos_dock_visible(false);
+                    }
                 });
                 CloseRequestResponse::HideWindow
             } else {
@@ -79,6 +161,8 @@ fn open_or_show_main_window(
     }
 
     let _ = win.show();
+    #[cfg(target_os = "macos")]
+    macos_dock::activate_app_foreground();
     *gui_slot.borrow_mut() = Some((win, live_timer));
     Ok(())
 }
@@ -245,13 +329,13 @@ fn main() {
         let c = ctrl.clone();
         let b = bridge.clone();
         let r = rt.clone();
-        tray_timer.start(slint::TimerMode::Repeated, Duration::from_millis(120), move || {
-            let (running, bytes_up, bytes_down) = c.traffic_counters_sync();
-            let cfg_now = c.config();
+        tray_timer.start(slint::TimerMode::Repeated, Duration::from_millis(100), move || {
+            let (running, routing_mode, show_tray_speed, bytes_up, bytes_down) =
+                c.tray_snapshot_sync();
             t.sync_state(
                 running,
-                cfg_now.routing_mode,
-                cfg_now.show_tray_speed,
+                routing_mode,
+                show_tray_speed,
                 bytes_up,
                 bytes_down,
             );
@@ -286,11 +370,12 @@ fn main() {
                     let next_show = !c.config().show_tray_speed;
                     match c.update_config(|cfg| cfg.show_tray_speed = next_show) {
                         Ok(updated) => {
-                            let (running, bytes_up, bytes_down) = c.traffic_counters_sync();
+                            let (running, routing_mode, show_tray_speed, bytes_up, bytes_down) =
+                                c.tray_snapshot_sync();
                             t.sync_state(
                                 running,
-                                updated.routing_mode,
-                                updated.show_tray_speed,
+                                routing_mode,
+                                show_tray_speed,
                                 bytes_up,
                                 bytes_down,
                             );
@@ -325,9 +410,9 @@ fn main() {
                         RoutingMode::BypassCn
                     };
                     if c.set_routing_mode_live(mode).is_ok() {
-                        let (running, bytes_up, bytes_down) = c.traffic_counters_sync();
-                        let show_speed = c.config().show_tray_speed;
-                        t.sync_state(running, mode, show_speed, bytes_up, bytes_down);
+                        let (running, routing_mode, show_speed, bytes_up, bytes_down) =
+                            c.tray_snapshot_sync();
+                        t.sync_state(running, routing_mode, show_speed, bytes_up, bytes_down);
                         if let Some((ref win, _)) = *gui.borrow() {
                             win.set_routing_mode(mode.as_str().into());
                             win.set_toast_message(

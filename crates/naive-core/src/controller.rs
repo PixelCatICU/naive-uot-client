@@ -86,7 +86,6 @@ impl EngineController {
         let rules_dir = data_dir.join("rules");
         let _ = std::fs::create_dir_all(&rules_dir);
         let cfg = AppConfig::load_or_default(&data_dir);
-        let initial_stats = RuleEngine::build(&cfg, &rules_dir, &[]).stats();
         Arc::new(Self {
             data_dir,
             rules_dir,
@@ -94,7 +93,7 @@ impl EngineController {
             logs: LogStore::new(400),
             session: Arc::new(StdMutex::new(None)),
             lifecycle: Arc::new(AsyncMutex::new(())),
-            last_rule_stats: Arc::new(RwLock::new(initial_stats)),
+            last_rule_stats: Arc::new(RwLock::new(RuleStats::default())),
             version_cache: Arc::new(StdMutex::new(CachedVersion::default())),
             probe_seq: AtomicU64::new(1),
         })
@@ -125,46 +124,64 @@ impl EngineController {
 
     pub fn set_routing_mode_live(&self, mode: RoutingMode) -> Result<(), String> {
         let cfg = self.update_config(|c| c.routing_mode = mode)?;
-        let guard = self.session.lock().unwrap();
-        if let Some(ref sess) = *guard {
-            let new_engine = RuleEngine::build(&cfg, &self.rules_dir, &sess.server_ips);
-            let stats = new_engine.stats();
-            *sess.ctx.rules.write().unwrap() = new_engine;
-            sess.ctx.dns.clear_cache();
-            *self.last_rule_stats.write().unwrap() = stats;
-            self.logs.push(
-                LogCategory::Router,
-                format!("分流模式已热切换为: {}", mode.as_str()),
-            );
+        let old_engine = {
+            let guard = self.session.lock().unwrap();
+            if let Some(ref sess) = *guard {
+                let new_engine = RuleEngine::build(&cfg, &self.rules_dir, &sess.server_ips);
+                let stats = new_engine.stats();
+                let prev = std::mem::replace(&mut *sess.ctx.rules.write().unwrap(), new_engine);
+                sess.ctx.dns.clear_cache();
+                *self.last_rule_stats.write().unwrap() = stats;
+                self.logs.push(
+                    LogCategory::Router,
+                    format!("分流模式已热切换为: {}", mode.as_str()),
+                );
+                Some(prev)
+            } else {
+                None
+            }
+        };
+        if let Some(prev) = old_engine {
+            drop(prev);
+            crate::mem::release_unused_memory_to_os();
         }
         Ok(())
     }
 
     pub fn reload_rules_live(&self) -> RuleStats {
         let cfg = self.config();
-        let guard = self.session.lock().unwrap();
-        let server_ips = guard
-            .as_ref()
-            .map(|s| s.server_ips.as_slice())
-            .unwrap_or(&[]);
-        let new_engine = RuleEngine::build(&cfg, &self.rules_dir, server_ips);
-        let stats = new_engine.stats();
-        *self.last_rule_stats.write().unwrap() = stats.clone();
-        if let Some(ref sess) = *guard {
-            *sess.ctx.rules.write().unwrap() = new_engine;
-            sess.ctx.dns.clear_cache();
-            self.logs.push(
-                LogCategory::Router,
-                format!(
-                    "规则热重载完成：chinalist={}, chnroute={}/{}, gfwlist={}, adblock={}",
-                    stats.chinalist_domains,
-                    stats.chnroute_v4,
-                    stats.chnroute_v6,
-                    stats.gfwlist_domains,
-                    stats.adblock_domains
-                ),
-            );
-        }
+        let (stats, old_engine) = {
+            let guard = self.session.lock().unwrap();
+            let server_ips = guard
+                .as_ref()
+                .map(|s| s.server_ips.as_slice())
+                .unwrap_or(&[]);
+            let new_engine = RuleEngine::build(&cfg, &self.rules_dir, server_ips);
+            let stats = new_engine.stats();
+            *self.last_rule_stats.write().unwrap() = stats.clone();
+            let prev = if let Some(ref sess) = *guard {
+                let old = std::mem::replace(&mut *sess.ctx.rules.write().unwrap(), new_engine);
+                sess.ctx.dns.clear_cache();
+                self.logs.push(
+                    LogCategory::Router,
+                    format!(
+                        "规则热重载完成：chinalist={}, chnroute={}/{}, gfwlist={}, adblock={}",
+                        stats.chinalist_domains,
+                        stats.chnroute_v4,
+                        stats.chnroute_v6,
+                        stats.gfwlist_domains,
+                        stats.adblock_domains
+                    ),
+                );
+                Some(old)
+            } else {
+                drop(new_engine);
+                None
+            };
+            (stats, prev)
+        };
+        drop(old_engine);
+        crate::mem::release_unused_memory_to_os();
         stats
     }
 
@@ -335,6 +352,8 @@ impl EngineController {
                 let _ = tokio::time::timeout(Duration::from_secs(2), t).await;
             }
             sess.naive.stop().await;
+            drop(sess.ctx);
+            crate::mem::release_unused_memory_to_os();
             self.logs.push(LogCategory::Router, "代理服务已彻底停止");
         }
         let _ = self.update_config(|c| c.enabled = false);
@@ -356,6 +375,17 @@ impl EngineController {
         } else {
             (false, 0, 0)
         }
+    }
+
+    /// Cheaply read `(running, routing_mode, show_tray_speed, tx_bytes, rx_bytes)` for high-frequency
+    /// tray polling without cloning `AppConfig` or `Vec<NodeConfig>`.
+    pub fn tray_snapshot_sync(&self) -> (bool, RoutingMode, bool, u64, u64) {
+        let (routing_mode, show_tray_speed) = {
+            let cfg = self.config.read().unwrap();
+            (cfg.routing_mode, cfg.show_tray_speed)
+        };
+        let (running, tx_bytes, rx_bytes) = self.traffic_counters_sync();
+        (running, routing_mode, show_tray_speed, tx_bytes, rx_bytes)
     }
 
     /// Inspect live routing decision using the active session's `RuleEngine` (preserving `server_ips`).
@@ -778,6 +808,11 @@ mod tests {
 
             ctrl.stop().await;
             assert!(!ctrl.is_running_sync());
+            let (running, mode, show_speed, tx, rx) = ctrl.tray_snapshot_sync();
+            assert!(!running);
+            assert_eq!(mode, RoutingMode::Global);
+            assert!(show_speed);
+            assert_eq!((tx, rx), (0, 0));
         }
 
         let _ = std::fs::remove_dir_all(&dir);

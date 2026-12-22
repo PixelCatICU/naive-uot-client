@@ -141,20 +141,24 @@ impl DomainMatcher {
             + self.keywords.iter().map(|s| s.capacity()).sum::<usize>()
     }
 
-    /// Sort, deduplicate, and repack suffix/exact tables into minimal contiguous arenas,
-    /// releasing all staging allocations and excess capacity.
+    /// Sort, deduplicate, prune redundant subdomains (for suffix rules), and repack suffix/exact
+    /// tables into minimal contiguous arenas, releasing all staging allocations and excess capacity.
     pub fn compact(&mut self) {
+        let had_staging =
+            !self.staging_suffix_offsets.is_empty() || !self.staging_exact_offsets.is_empty();
         Self::compact_table(
             &mut self.suffix_bytes,
             &mut self.suffix_offsets,
             &mut self.staging_suffix_bytes,
             &mut self.staging_suffix_offsets,
+            true,
         );
         Self::compact_table(
             &mut self.exact_bytes,
             &mut self.exact_offsets,
             &mut self.staging_exact_bytes,
             &mut self.staging_exact_offsets,
+            false,
         );
         if !self.keywords.is_empty() {
             self.keywords.sort_unstable();
@@ -164,6 +168,9 @@ impl DomainMatcher {
             }
             self.keywords.shrink_to_fit();
         }
+        if had_staging {
+            crate::mem::release_unused_memory_to_os();
+        }
     }
 
     fn compact_table(
@@ -171,6 +178,7 @@ impl DomainMatcher {
         base_offsets: &mut Vec<u32>,
         stage_bytes: &mut Vec<u8>,
         stage_offsets: &mut Vec<u32>,
+        prune_subdomains: bool,
     ) {
         if stage_offsets.is_empty() {
             base_bytes.shrink_to_fit();
@@ -223,6 +231,38 @@ impl DomainMatcher {
         spans.dedup_by(|&mut (s1, e1), &mut (s2, e2)| {
             raw_bytes[s1 as usize..e1 as usize] == raw_bytes[s2 as usize..e2 as usize]
         });
+
+        // O(N) redundant subdomain pruning on sorted reversed-label suffix table.
+        // Uses an active ancestor prefix stack so hyphenated siblings (ASCII '-' < '.')
+        // such as `com.example-cdn` between `com.example` and `com.example.a` never block pruning.
+        if prune_subdomains && spans.len() > 1 {
+            let mut ancestors: Vec<(u32, u32)> = Vec::with_capacity(8);
+            let mut write_idx = 0usize;
+            for read_idx in 0..spans.len() {
+                let (cs, ce) = spans[read_idx];
+                let child = &raw_bytes[cs as usize..ce as usize];
+                while let Some(&(ps, pe)) = ancestors.last() {
+                    let parent = &raw_bytes[ps as usize..pe as usize];
+                    if child.starts_with(parent) {
+                        break;
+                    }
+                    ancestors.pop();
+                }
+                let redundant = ancestors.iter().any(|&(ps, pe)| {
+                    let parent = &raw_bytes[ps as usize..pe as usize];
+                    child.len() > parent.len()
+                        && child.starts_with(parent)
+                        && child[parent.len()] == b'.'
+                });
+                if redundant {
+                    continue;
+                }
+                spans[write_idx] = (cs, ce);
+                write_idx += 1;
+                ancestors.push((cs, ce));
+            }
+            spans.truncate(write_idx);
+        }
 
         let total_bytes: usize = spans.iter().map(|&(s, e)| (e - s) as usize).sum();
         let mut packed_bytes = Vec::with_capacity(total_bytes);
@@ -731,5 +771,48 @@ mod tests {
         assert!(!m.matches("site0.com"));
         assert!(!m.matches("d350000.site0.com"));
         assert!(!m.matches("d0.site0.com.evil.net"));
+    }
+
+    #[test]
+    fn compact_prunes_redundant_subdomains_only_in_suffix_table() {
+        let mut m = DomainMatcher::new();
+        m.add_suffix("example.com");
+        m.add_suffix("a.example.com");
+        m.add_suffix("b.a.example.com");
+        m.add_suffix("example2.com");
+        m.compact();
+
+        // Only `example.com` and `example2.com` remain after pruning redundant children
+        assert_eq!(m.len(), 2);
+        assert!(m.matches("example.com"));
+        assert!(m.matches("a.example.com"));
+        assert!(m.matches("b.a.example.com"));
+        assert!(m.matches("deep.sub.example.com"));
+        assert!(m.matches("example2.com"));
+        assert!(m.matches("sub.example2.com"));
+        assert!(!m.matches("notexample.com"));
+        assert!(!m.matches("example-other.com"));
+
+        // Verify hyphenated sibling (`example-cdn.com` sorts before `a.example.com` because '-' < '.')
+        let mut m2 = DomainMatcher::new();
+        m2.add_suffix("example.com");
+        m2.add_suffix("example-cdn.com");
+        m2.add_suffix("edge.example-cdn.com");
+        m2.add_suffix("a.example.com");
+        m2.compact();
+        assert_eq!(m2.len(), 2);
+        assert!(m2.matches("a.example.com"));
+        assert!(m2.matches("edge.example-cdn.com"));
+        assert!(!m2.matches("other-example.com"));
+
+        // Exact table MUST NOT prune subdomains (exact matching is strict equality)
+        let mut exact_only = DomainMatcher::new();
+        exact_only.add_exact("example.com");
+        exact_only.add_exact("a.example.com");
+        exact_only.compact();
+        assert_eq!(exact_only.len(), 2);
+        assert!(exact_only.matches("example.com"));
+        assert!(exact_only.matches("a.example.com"));
+        assert!(!exact_only.matches("b.example.com"));
     }
 }

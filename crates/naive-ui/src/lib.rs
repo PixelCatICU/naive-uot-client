@@ -1009,6 +1009,33 @@ pub fn build_main_window(
             }
         });
     }
+    // 9a. Instant Dock / taskbar hide-on-close toggle (window close always stays running in status bar)
+    {
+        let w = win.as_weak();
+        let c = ctrl.clone();
+        win.on_toggle_close_to_tray(move |enabled| {
+            let Some(win) = w.upgrade() else { return };
+            match c.update_config(|cfg| {
+                cfg.close_to_tray = enabled;
+            }) {
+                Ok(_) => {
+                    win.set_opt_close_to_tray(enabled);
+                    win.set_toast_message(
+                        if enabled {
+                            "已开启：关闭窗口时隐藏 Dock / 任务栏图标（状态栏保持后台运行）。"
+                        } else {
+                            "已关闭：关闭窗口时保留 Dock / 任务栏图标（状态栏保持后台运行）。"
+                        }
+                        .into(),
+                    );
+                }
+                Err(e) => {
+                    win.set_opt_close_to_tray(c.config().close_to_tray);
+                    win.set_toast_message(format!("保存窗口关闭设置失败：{e}").into());
+                }
+            }
+        });
+    }
     // 9b. Instant status-bar live speed display toggle
     {
         let w = win.as_weak();
@@ -1595,6 +1622,9 @@ pub fn sync_live_ui(win: &MainWindow, ctrl: &EngineController) {
         win.set_routing_mode(live_mode.as_str().into());
         win.set_routing_mode_idx(routing_mode_to_index(live_mode));
     }
+    if win.get_opt_close_to_tray() != live_cfg.close_to_tray {
+        win.set_opt_close_to_tray(live_cfg.close_to_tray);
+    }
     if win.get_opt_show_tray_speed() != live_cfg.show_tray_speed {
         win.set_opt_show_tray_speed(live_cfg.show_tray_speed);
     }
@@ -2177,5 +2207,53 @@ mod tests {
         win.set_active_tab(0);
         win.set_selected_detail_id("n2".into());
         render_shot("mobile_dark_360_tab0_home", 360, 680, true);
+
+        // Verify immediate persistence of `toggle-close-to-tray` without calling `save-settings`
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "naive_ui_close_tray_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let ctrl = EngineController::new(tmp_dir.clone());
+        let rt = Arc::new(
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap(),
+        );
+        struct DummyBridge;
+        impl PlatformBridge for DummyBridge {
+            fn is_android(&self) -> bool {
+                false
+            }
+            fn start_proxy(&self, _: Arc<EngineController>) -> Result<(), String> {
+                Ok(())
+            }
+            fn stop_proxy(&self, _: Arc<EngineController>) {}
+            fn trigger_app_ota(&self, _: String) -> Result<String, String> {
+                Ok(String::new())
+            }
+        }
+        let (wired_win, timer) =
+            build_main_window(ctrl.clone(), rt, Arc::new(DummyBridge)).unwrap();
+        assert!(ctrl.config().close_to_tray);
+        assert!(wired_win.get_opt_close_to_tray());
+
+        wired_win.invoke_toggle_close_to_tray(false);
+        assert!(!ctrl.config().close_to_tray);
+        assert!(!wired_win.get_opt_close_to_tray());
+        assert!(!naive_core::config::AppConfig::load_or_default(&tmp_dir).close_to_tray);
+
+        wired_win.invoke_toggle_close_to_tray(true);
+        assert!(ctrl.config().close_to_tray);
+        assert!(wired_win.get_opt_close_to_tray());
+        assert!(naive_core::config::AppConfig::load_or_default(&tmp_dir).close_to_tray);
+
+        timer.stop();
+        drop(wired_win);
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }

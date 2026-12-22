@@ -11,10 +11,12 @@ use crate::uot::UotConn;
 use std::collections::HashMap;
 use std::io;
 use std::net::{IpAddr, SocketAddr};
+use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, RwLock};
+use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
@@ -241,10 +243,12 @@ where
                 remote.write_all(&first_buf).await?;
                 ctx.stats.tx_bytes.fetch_add(first_buf.len() as u64, Ordering::Relaxed);
             }
-            if let Ok((tx, rx)) = tokio::io::copy_bidirectional(&mut client, &mut remote).await {
-                ctx.stats.tx_bytes.fetch_add(tx, Ordering::Relaxed);
-                ctx.stats.rx_bytes.fetch_add(rx, Ordering::Relaxed);
-            }
+            let mut counted_client = CountingStream {
+                inner: &mut client,
+                tx_bytes: &ctx.stats.tx_bytes,
+                rx_bytes: &ctx.stats.rx_bytes,
+            };
+            let _ = tokio::io::copy_bidirectional(&mut counted_client, &mut remote).await;
         }
         Action::Proxy => {
             let target = if let Some(dom) = dst_domain {
@@ -263,10 +267,12 @@ where
                 remote.write_all(&first_buf).await?;
                 ctx.stats.tx_bytes.fetch_add(first_buf.len() as u64, Ordering::Relaxed);
             }
-            if let Ok((tx, rx)) = tokio::io::copy_bidirectional(&mut client, &mut remote).await {
-                ctx.stats.tx_bytes.fetch_add(tx, Ordering::Relaxed);
-                ctx.stats.rx_bytes.fetch_add(rx, Ordering::Relaxed);
-            }
+            let mut counted_client = CountingStream {
+                inner: &mut client,
+                tx_bytes: &ctx.stats.tx_bytes,
+                rx_bytes: &ctx.stats.rx_bytes,
+            };
+            let _ = tokio::io::copy_bidirectional(&mut counted_client, &mut remote).await;
         }
     }
     Ok(())
@@ -276,6 +282,75 @@ struct ActiveCounter<'a>(&'a AtomicU64);
 impl Drop for ActiveCounter<'_> {
     fn drop(&mut self) {
         self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+/// Zero-copy stream wrapper around the client side of a TCP relay that updates
+/// `tx_bytes` (read from client) and `rx_bytes` (written to client) in real time
+/// on every I/O chunk, rather than waiting for `copy_bidirectional` to return.
+struct CountingStream<'a, S> {
+    inner: &'a mut S,
+    tx_bytes: &'a AtomicU64,
+    rx_bytes: &'a AtomicU64,
+}
+
+impl<S: AsyncRead + Unpin> AsyncRead for CountingStream<'_, S> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let before = buf.filled().len();
+        let poll = Pin::new(&mut *self.inner).poll_read(cx, buf);
+        if let Poll::Ready(Ok(())) = &poll {
+            let added = buf.filled().len().saturating_sub(before);
+            if added > 0 {
+                self.tx_bytes.fetch_add(added as u64, Ordering::Relaxed);
+            }
+        }
+        poll
+    }
+}
+
+impl<S: AsyncWrite + Unpin> AsyncWrite for CountingStream<'_, S> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        let poll = Pin::new(&mut *self.inner).poll_write(cx, buf);
+        if let Poll::Ready(Ok(n)) = &poll {
+            if *n > 0 {
+                self.rx_bytes.fetch_add(*n as u64, Ordering::Relaxed);
+            }
+        }
+        poll
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut *self.inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut *self.inner).poll_shutdown(cx)
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        self.inner.is_write_vectored()
+    }
+
+    fn poll_write_vectored(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bufs: &[io::IoSlice<'_>],
+    ) -> Poll<io::Result<usize>> {
+        let poll = Pin::new(&mut *self.inner).poll_write_vectored(cx, bufs);
+        if let Poll::Ready(Ok(n)) = &poll {
+            if *n > 0 {
+                self.rx_bytes.fetch_add(*n as u64, Ordering::Relaxed);
+            }
+        }
+        poll
     }
 }
 
@@ -634,4 +709,183 @@ async fn run_direct_udp(
         }
     }
     read_task.abort();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::RoutingMode;
+    use tokio::net::TcpListener;
+    use tokio::sync::oneshot;
+
+    fn make_test_ctx(mode: RoutingMode, upstream_socks: String) -> Arc<RouterContext> {
+        let cfg = AppConfig {
+            routing_mode: mode,
+            ..Default::default()
+        };
+        let empty_dir = std::env::temp_dir().join(format!(
+            "naive_inbound_test_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let rules = Arc::new(RwLock::new(RuleEngine::build(&cfg, &empty_dir, &[])));
+        let logs = LogStore::new(64);
+        let upstream = UpstreamManager::new(upstream_socks, None, false, logs.clone());
+        let up_dns = upstream.clone();
+        let dns = SplitDnsService::new(
+            cfg.dns.clone(),
+            0,
+            rules.clone(),
+            Arc::new(move || up_dns.active_socks()),
+        );
+        Arc::new(RouterContext {
+            cfg,
+            rules,
+            dns,
+            upstream,
+            stats: Arc::new(TrafficStats::default()),
+            logs,
+            so_mark: 0,
+        })
+    }
+
+    #[tokio::test]
+    async fn relay_tcp_direct_updates_stats_in_real_time_before_close() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let target_addr = listener.local_addr().unwrap();
+        let (hold_tx, hold_rx) = oneshot::channel::<()>();
+
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            // Round 1: initial_payload (16B) + streamed upload (4096B), reply with 8192B download
+            let mut r1 = vec![0u8; 16 + 4096];
+            sock.read_exact(&mut r1).await.unwrap();
+            sock.write_all(&vec![0xABu8; 8192]).await.unwrap();
+
+            // Round 2 while still open: upload 2048B, reply with 4096B
+            let mut r2 = vec![0u8; 2048];
+            sock.read_exact(&mut r2).await.unwrap();
+            sock.write_all(&vec![0xCDu8; 4096]).await.unwrap();
+
+            // Keep connection alive until test releases it
+            let _ = hold_rx.await;
+        });
+
+        let ctx = make_test_ctx(RoutingMode::BypassCn, "127.0.0.1:1".to_string());
+        let (mut app_side, relay_side) = tokio::io::duplex(64 * 1024);
+
+        let relay_ctx = ctx.clone();
+        let relay_task = tokio::spawn(async move {
+            relay_tcp(
+                relay_ctx,
+                TargetAddr::Ip(target_addr),
+                relay_side,
+                vec![0x11u8; 16],
+            )
+            .await
+        });
+
+        // Round 1 streaming while TCP connection remains open
+        app_side.write_all(&vec![0x22u8; 4096]).await.unwrap();
+        let mut down1 = vec![0u8; 8192];
+        app_side.read_exact(&mut down1).await.unwrap();
+
+        assert_eq!(ctx.stats.active_tcp.load(Ordering::Relaxed), 1);
+        assert_eq!(ctx.stats.tx_bytes.load(Ordering::Relaxed), 16 + 4096);
+        assert_eq!(ctx.stats.rx_bytes.load(Ordering::Relaxed), 8192);
+
+        // Round 2 streaming on the exact same open TCP connection
+        app_side.write_all(&vec![0x33u8; 2048]).await.unwrap();
+        let mut down2 = vec![0u8; 4096];
+        app_side.read_exact(&mut down2).await.unwrap();
+
+        assert_eq!(ctx.stats.active_tcp.load(Ordering::Relaxed), 1);
+        assert_eq!(ctx.stats.tx_bytes.load(Ordering::Relaxed), 16 + 4096 + 2048);
+        assert_eq!(ctx.stats.rx_bytes.load(Ordering::Relaxed), 8192 + 4096);
+
+        // Now close cleanly and verify zero double-counting on teardown
+        drop(app_side);
+        let _ = hold_tx.send(());
+        relay_task.await.unwrap().unwrap();
+        server.await.unwrap();
+
+        assert_eq!(ctx.stats.active_tcp.load(Ordering::Relaxed), 0);
+        assert_eq!(ctx.stats.tx_bytes.load(Ordering::Relaxed), 16 + 4096 + 2048);
+        assert_eq!(ctx.stats.rx_bytes.load(Ordering::Relaxed), 8192 + 4096);
+    }
+
+    #[tokio::test]
+    async fn relay_tcp_proxy_updates_stats_in_real_time_before_close() {
+        // Minimal mock SOCKS5 upstream server
+        let socks_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let socks_addr = socks_listener.local_addr().unwrap();
+        let (hold_tx, hold_rx) = oneshot::channel::<()>();
+
+        let socks_server = tokio::spawn(async move {
+            let (mut sock, _) = socks_listener.accept().await.unwrap();
+            // Method negotiation: [0x05, 0x01, 0x00] -> [0x05, 0x00]
+            let mut greet = [0u8; 3];
+            sock.read_exact(&mut greet).await.unwrap();
+            assert_eq!(greet[0], 0x05);
+            sock.write_all(&[0x05, 0x00]).await.unwrap();
+
+            // CONNECT request: domain target
+            let mut hdr = [0u8; 4];
+            sock.read_exact(&mut hdr).await.unwrap();
+            assert_eq!(hdr[0], 0x05);
+            assert_eq!(hdr[1], 0x01);
+            assert_eq!(hdr[3], 0x03);
+            let mut dlen = [0u8; 1];
+            sock.read_exact(&mut dlen).await.unwrap();
+            let mut rest = vec![0u8; dlen[0] as usize + 2];
+            sock.read_exact(&mut rest).await.unwrap();
+
+            // Reply success
+            sock.write_all(&[0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
+                .await
+                .unwrap();
+
+            // Stream data over proxied tunnel while keeping connection open
+            let mut up = vec![0u8; 24 + 3000];
+            sock.read_exact(&mut up).await.unwrap();
+            sock.write_all(&vec![0x55u8; 10_000]).await.unwrap();
+
+            let _ = hold_rx.await;
+        });
+
+        let ctx = make_test_ctx(RoutingMode::Global, socks_addr.to_string());
+        let (mut app_side, relay_side) = tokio::io::duplex(64 * 1024);
+
+        let relay_ctx = ctx.clone();
+        let relay_task = tokio::spawn(async move {
+            relay_tcp(
+                relay_ctx,
+                TargetAddr::Domain("stream.example.com".to_string(), 443),
+                relay_side,
+                vec![0x77u8; 24],
+            )
+            .await
+        });
+
+        app_side.write_all(&vec![0x88u8; 3000]).await.unwrap();
+        let mut down = vec![0u8; 10_000];
+        app_side.read_exact(&mut down).await.unwrap();
+
+        // Must reflect live streamed bytes BEFORE tunnel closes
+        assert_eq!(ctx.stats.active_tcp.load(Ordering::Relaxed), 1);
+        assert_eq!(ctx.stats.tx_bytes.load(Ordering::Relaxed), 24 + 3000);
+        assert_eq!(ctx.stats.rx_bytes.load(Ordering::Relaxed), 10_000);
+
+        drop(app_side);
+        let _ = hold_tx.send(());
+        relay_task.await.unwrap().unwrap();
+        socks_server.await.unwrap();
+
+        assert_eq!(ctx.stats.active_tcp.load(Ordering::Relaxed), 0);
+        assert_eq!(ctx.stats.tx_bytes.load(Ordering::Relaxed), 24 + 3000);
+        assert_eq!(ctx.stats.rx_bytes.load(Ordering::Relaxed), 10_000);
+    }
 }

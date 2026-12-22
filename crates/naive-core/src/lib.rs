@@ -3,6 +3,7 @@ pub mod controller;
 pub mod dns;
 pub mod inbound;
 pub mod log_buf;
+pub mod mem;
 pub mod naive_proc;
 pub mod router;
 pub mod sniff;
