@@ -801,7 +801,7 @@ export component MainWindow inherits Window {
     in-out property <string> stat-uptime: "0s";
     in-out property <string> rule-summary: "大陆域名: 0 | IP: 0/0 | GFWList: 0 | 广告: 0";
     in-out property <string> naive-version: "检测中...";
-    in-out property <string> app-version: "v1.0.8";
+    in-out property <string> app-version: "v1.0.9";
     in-out property <string> probe-cn: "未测";
     in-out property <string> probe-tcp: "未测";
     in-out property <string> probe-uot: "未测";
@@ -3359,7 +3359,7 @@ export component MainWindow inherits Window {
                                             spacing: 6px;
                                             MacButton { label: "检查更新"; small: true; horizontal-stretch: 1; clicked => { root.check-updates(); } }
                                             if !root.is-android: MacButton { label: "更新内核"; primary: true; small: true; horizontal-stretch: 1; clicked => { root.update-naive-core(); } }
-                                            MacButton { label: root.is-android ? "App OTA" : "获取客户端"; small: true; horizontal-stretch: 1; clicked => { root.update-app-ota(); } }
+                                            MacButton { label: root.is-android ? "App OTA" : "更新客户端"; small: true; horizontal-stretch: 1; clicked => { root.update-app-ota(); } }
                                             MacButton { label: "保存源设置"; small: true; horizontal-stretch: 1; clicked => { root.save-update-settings(); } }
                                         }
                                         if root.compact: VerticalLayout {
@@ -3373,7 +3373,7 @@ export component MainWindow inherits Window {
                                             }
                                             HorizontalLayout {
                                                 spacing: 6px;
-                                                if !root.is-android: MacButton { label: "获取客户端"; small: true; horizontal-stretch: 1; clicked => { root.update-app-ota(); } }
+                                                if !root.is-android: MacButton { label: "更新客户端"; small: true; horizontal-stretch: 1; clicked => { root.update-app-ota(); } }
                                                 MacButton { label: "保存源设置"; small: true; horizontal-stretch: 1; clicked => { root.save-update-settings(); } }
                                             }
                                         }

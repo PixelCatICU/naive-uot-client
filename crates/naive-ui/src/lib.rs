@@ -350,6 +350,15 @@ pub trait PlatformBridge: Send + Sync + 'static {
     }
     /// Trigger OTA APK download/install (Android) or open release download URL (Desktop).
     fn trigger_app_ota(&self, download_url: String) -> Result<String, String>;
+    /// Desktop in-app self-update apply & clean relaunch hook.
+    #[cfg(not(target_os = "android"))]
+    fn apply_desktop_app_update(
+        &self,
+        _ctrl: Arc<EngineController>,
+        _staged: naive_core::updater::StagedAppUpdate,
+    ) -> Result<String, String> {
+        Err("当前平台不支持应用内覆盖更新".to_string())
+    }
 }
 
 pub fn build_main_window(
@@ -378,6 +387,8 @@ pub fn build_main_window(
 
     let toggling = Arc::new(AtomicBool::new(false));
     let testing_all = Arc::new(AtomicBool::new(false));
+    let updating_core = Arc::new(AtomicBool::new(false));
+    let updating_app = Arc::new(AtomicBool::new(false));
 
     // 1. Master ON/OFF toggle (run on dedicated OS thread so PlatformBridge::block_on never panics inside Tokio)
     {
@@ -1315,13 +1326,22 @@ pub fn build_main_window(
         let w = win.as_weak();
         let c = ctrl.clone();
         let r = rt.clone();
+        let uc = updating_core.clone();
         win.on_update_naive_core(move || {
+            if uc.swap(true, Ordering::AcqRel) {
+                if let Some(win) = w.upgrade() {
+                    win.set_toast_message("正在更新中，请稍候...".into());
+                }
+                return;
+            }
             if let Some(win) = w.upgrade() {
                 win.set_toast_message("正在检查并更新 naive 内核...".into());
             }
             let w2 = w.clone();
             let c2 = c.clone();
+            let uc2 = uc.clone();
             r.spawn(async move {
+                let _guard = AtomicResetGuard(uc2);
                 #[cfg(not(target_os = "android"))]
                 let msg = {
                     let cfg = c2.config();
@@ -1363,27 +1383,101 @@ pub fn build_main_window(
         let c = ctrl.clone();
         let b = bridge.clone();
         let r = rt.clone();
+        let ua = updating_app.clone();
         win.on_update_app_ota(move || {
+            if ua.swap(true, Ordering::AcqRel) {
+                if let Some(win) = w.upgrade() {
+                    win.set_toast_message("正在更新中，请稍候...".into());
+                }
+                return;
+            }
+            #[cfg(not(target_os = "android"))]
+            let start_toast = "正在检查并下载最新客户端（含 SHA256 校验）...";
+            #[cfg(target_os = "android")]
+            let start_toast = "正在查询最新客户端发布包...";
             if let Some(win) = w.upgrade() {
-                win.set_toast_message("正在查询最新客户端发布包...".into());
+                win.set_toast_message(start_toast.into());
             }
             let w2 = w.clone();
             let c2 = c.clone();
             let b2 = b.clone();
+            let ua2 = ua.clone();
             r.spawn(async move {
-                let cfg = c2.config();
-                let res = check_versions(&cfg, c2.naive_version(), c2.is_running_sync()).await;
-                let url = if res.app_download_url.is_empty() {
-                    format!(
-                        "https://github.com/{}/releases/latest",
-                        cfg.update.github_repo
+                let _guard = AtomicResetGuard(ua2);
+                #[cfg(not(target_os = "android"))]
+                let msg = {
+                    let cfg = c2.config();
+                    match naive_core::updater::download_and_stage_desktop_app_update(
+                        &cfg,
+                        c2.data_dir(),
+                        c2.is_running_sync(),
+                        c2.logs(),
                     )
-                } else {
-                    res.app_download_url
+                    .await
+                    {
+                        Ok(naive_core::updater::DesktopUpdateOutcome::AlreadyLatest {
+                            current,
+                            latest,
+                        }) => format!("当前已是最新版本（{current}，最新 {latest}）"),
+                        Ok(naive_core::updater::DesktopUpdateOutcome::FallbackBrowser {
+                            url,
+                            reason,
+                        }) => match b2.trigger_app_ota(url) {
+                            Ok(_) => reason,
+                            Err(e) => format!("{reason}（打开浏览器失败：{e}）"),
+                        },
+                        Ok(naive_core::updater::DesktopUpdateOutcome::Ready(staged)) => {
+                            let ver_display = if staged.version.starts_with('v')
+                                || staged.version.starts_with('V')
+                            {
+                                staged.version.clone()
+                            } else {
+                                format!("v{}", staged.version)
+                            };
+                            let w_pre = w2.clone();
+                            let pre_msg = format!(
+                                "{ver_display} 校验通过，正在停止代理并自动更新重启..."
+                            );
+                            let _ = slint::invoke_from_event_loop(move || {
+                                if let Some(win) = w_pre.upgrade() {
+                                    win.set_toast_message(pre_msg.into());
+                                }
+                            });
+                            let staged_dir = staged.staged_dir.clone();
+                            let b_apply = b2.clone();
+                            let c_apply = c2.clone();
+                            let apply_res = tokio::task::spawn_blocking(move || {
+                                b_apply.apply_desktop_app_update(c_apply, staged)
+                            })
+                            .await
+                            .unwrap_or_else(|e| Err(format!("应用更新任务异常中断：{e}")));
+                            match apply_res {
+                                Ok(m) => m,
+                                Err(e) => {
+                                    let _ = fs::remove_dir_all(&staged_dir);
+                                    format!("客户端更新失败：{e}")
+                                }
+                            }
+                        }
+                        Err(e) => format!("客户端更新失败：{e}"),
+                    }
                 };
-                let msg = match b2.trigger_app_ota(url) {
-                    Ok(m) => m,
-                    Err(e) => format!("更新触发失败：{e}"),
+                #[cfg(target_os = "android")]
+                let msg = {
+                    let cfg = c2.config();
+                    let res = check_versions(&cfg, c2.naive_version(), c2.is_running_sync()).await;
+                    let url = if res.app_download_url.is_empty() {
+                        format!(
+                            "https://github.com/{}/releases/latest",
+                            cfg.update.github_repo
+                        )
+                    } else {
+                        res.app_download_url
+                    };
+                    match b2.trigger_app_ota(url) {
+                        Ok(m) => m,
+                        Err(e) => format!("更新触发失败：{e}"),
+                    }
                 };
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(win) = w2.upgrade() {

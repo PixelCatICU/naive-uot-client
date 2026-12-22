@@ -478,6 +478,19 @@ impl PlatformBridge for DesktopBridge {
         sysproxy::open_browser_url(&download_url)?;
         Ok(format!("已在浏览器打开下载页：{download_url}"))
     }
+
+    fn apply_desktop_app_update(
+        &self,
+        ctrl: Arc<EngineController>,
+        staged: naive_core::updater::StagedAppUpdate,
+    ) -> Result<String, String> {
+        self.stop_proxy(ctrl);
+        naive_core::updater::spawn_self_update_and_relaunch(&staged)?;
+        let _ = slint::invoke_from_event_loop(|| {
+            let _ = slint::quit_event_loop();
+        });
+        Ok(format!("正在安装 {} 并自动重启...", staged.version))
+    }
 }
 
 fn spawn_signal_cleanup(
