@@ -96,6 +96,25 @@ fn routing_mode_zh(mode: RoutingMode) -> &'static str {
     }
 }
 
+fn routing_mode_to_index(mode: RoutingMode) -> i32 {
+    match mode {
+        RoutingMode::BypassCn => 0,
+        RoutingMode::Global => 1,
+        RoutingMode::ProxyForeign => 2,
+        RoutingMode::BypassCnIp => 3,
+        RoutingMode::Custom => 4,
+        RoutingMode::Direct => 5,
+    }
+}
+
+fn per_app_mode_to_index(mode: PerAppMode) -> i32 {
+    match mode {
+        PerAppMode::AllApps => 0,
+        PerAppMode::BypassSelected => 1,
+        PerAppMode::ProxyOnlySelected => 2,
+    }
+}
+
 /// Platform-specific hooks implemented separately by Desktop (macOS/Win/Linux) and Android.
 pub trait PlatformBridge: Send + Sync + 'static {
     fn is_android(&self) -> bool;
@@ -192,12 +211,18 @@ pub fn build_main_window(
                 match c.set_routing_mode_live(mode) {
                     Ok(()) => {
                         win.set_routing_mode(SharedString::from(mode.as_str()));
+                        win.set_routing_mode_idx(routing_mode_to_index(mode));
                         win.set_toast_message(SharedString::from(format!(
                             "已实时切换全局路由：{}",
                             routing_mode_zh(mode)
                         )));
                     }
-                    Err(e) => win.set_toast_message(SharedString::from(format!("切换失败：{e}"))),
+                    Err(e) => {
+                        let actual = c.config().routing_mode;
+                        win.set_routing_mode(SharedString::from(actual.as_str()));
+                        win.set_routing_mode_idx(routing_mode_to_index(actual));
+                        win.set_toast_message(SharedString::from(format!("切换失败：{e}")));
+                    }
                 }
             }
         });
@@ -1220,6 +1245,7 @@ fn format_logs_for_tab(logs: &LogStore, tab: i32) -> String {
 pub fn sync_static_ui(win: &MainWindow, ctrl: &EngineController) {
     let cfg = ctrl.config();
     win.set_routing_mode(cfg.routing_mode.as_str().into());
+    win.set_routing_mode_idx(routing_mode_to_index(cfg.routing_mode));
     win.set_proxy_mode(
         match cfg.proxy_mode {
             ProxyMode::SystemProxy => "系统代理 (免提权)",
@@ -1276,12 +1302,16 @@ pub fn sync_static_ui(win: &MainWindow, ctrl: &EngineController) {
         .collect();
     win.set_rule_rows(ModelRc::from(Rc::new(VecModel::from(rule_rows))));
 
-    win.set_opt_tun_mode(cfg.proxy_mode == ProxyMode::Tun);
+    let is_tun = cfg.proxy_mode == ProxyMode::Tun;
+    let is_fakeip = cfg.dns.mode == DnsMode::Fakeip;
+    win.set_opt_tun_mode(is_tun);
+    win.set_opt_tun_mode_idx(i32::from(is_tun));
     win.set_opt_ipv6(cfg.ipv6);
     win.set_opt_udp(cfg.udp_enabled);
     win.set_opt_block_quic(cfg.block_quic_udp443);
     win.set_opt_failover(cfg.failover_enabled);
-    win.set_opt_fakeip(cfg.dns.mode == DnsMode::Fakeip);
+    win.set_opt_fakeip(is_fakeip);
+    win.set_opt_fakeip_idx(i32::from(is_fakeip));
     win.set_opt_filter_aaaa(cfg.dns.filter_proxy_aaaa);
     win.set_opt_adblock_dns(cfg.dns.adblock_enabled);
     win.set_opt_allow_lan(cfg.allow_lan);
@@ -1297,6 +1327,7 @@ pub fn sync_static_ui(win: &MainWindow, ctrl: &EngineController) {
         }
         .into(),
     );
+    win.set_opt_per_app_mode_idx(per_app_mode_to_index(cfg.android_per_app.mode));
     win.set_opt_per_app_packages(cfg.android_per_app.packages.join(",").into());
 
     let rdir = ctrl.rules_dir();
@@ -1326,6 +1357,11 @@ pub fn sync_static_ui(win: &MainWindow, ctrl: &EngineController) {
 
 pub fn sync_live_ui(win: &MainWindow, ctrl: &EngineController) {
     let snap = ctrl.snapshot();
+    let live_mode = ctrl.config().routing_mode;
+    if win.get_routing_mode().as_str() != live_mode.as_str() {
+        win.set_routing_mode(live_mode.as_str().into());
+        win.set_routing_mode_idx(routing_mode_to_index(live_mode));
+    }
     win.set_proxy_running(snap.running);
     win.set_naive_running(snap.naive_running);
     win.set_active_node_label(snap.active_node_label.into());
@@ -1452,7 +1488,7 @@ mod tests {
     }
 
     #[test]
-    fn test_layout_renders_cleanly_at_360px_and_980px() {
+    fn test_layout_renders_cleanly_at_720x540_and_360x680() {
         use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
         use slint::platform::{Platform, WindowAdapter};
         use slint::{PhysicalSize, Rgb8Pixel};
@@ -1474,6 +1510,43 @@ mod tests {
         }));
 
         let win = MainWindow::new().expect("create MainWindow on software renderer");
+
+        // Verify deterministic ComboBox index sync on programmatic updates
+        win.set_routing_mode("global".into());
+        slint::platform::update_timers_and_animations();
+        assert_eq!(win.get_routing_mode_idx(), 1);
+        win.set_routing_mode("direct".into());
+        slint::platform::update_timers_and_animations();
+        assert_eq!(win.get_routing_mode_idx(), 5);
+        win.set_routing_mode("bypass-cn".into());
+        slint::platform::update_timers_and_animations();
+        assert_eq!(win.get_routing_mode_idx(), 0);
+
+        win.set_opt_tun_mode(true);
+        win.set_opt_fakeip(true);
+        win.set_opt_per_app_mode("bypass-selected".into());
+        win.set_form_protocol("quic".into());
+        win.set_form_uot("0".into());
+        slint::platform::update_timers_and_animations();
+        assert_eq!(win.get_opt_tun_mode_idx(), 1);
+        assert_eq!(win.get_opt_fakeip_idx(), 1);
+        assert_eq!(win.get_opt_per_app_mode_idx(), 1);
+        assert_eq!(win.get_form_protocol_idx(), 1);
+        assert_eq!(win.get_form_uot_idx(), 2);
+
+        // Reset to typical defaults for screenshot audit
+        win.set_opt_tun_mode(false);
+        win.set_opt_fakeip(false);
+        win.set_opt_per_app_mode("all-apps".into());
+        win.set_form_protocol("https".into());
+        win.set_form_uot("2".into());
+        slint::platform::update_timers_and_animations();
+        assert_eq!(win.get_opt_tun_mode_idx(), 0);
+        assert_eq!(win.get_opt_fakeip_idx(), 0);
+        assert_eq!(win.get_opt_per_app_mode_idx(), 0);
+        assert_eq!(win.get_form_protocol_idx(), 0);
+        assert_eq!(win.get_form_uot_idx(), 0);
+
         win.set_proxy_running(true);
         win.set_naive_running(true);
         win.set_active_node_label("HK-Premium-UoT".into());
@@ -1483,12 +1556,16 @@ mod tests {
         win.set_stat_conns("TCP 14 · UDP 3".into());
         win.set_stat_uptime("1h 24m".into());
         win.set_naive_version("v134.0.6998.35".into());
+        win.set_rule_summary(
+            "大陆域名: 64210 | 大陆IP: 4218/1120 | GFWList: 5842 | 广告: 12840".into(),
+        );
         win.set_probe_cn("正常 18 ms".into());
         win.set_probe_cn_level(2);
         win.set_probe_tcp("正常 168 ms".into());
         win.set_probe_tcp_level(3);
         win.set_probe_uot("正常 142 ms".into());
         win.set_probe_uot_level(2);
+        win.set_batch_test_status("4/5 可用".into());
         win.set_log_text(
             "[12:01:02] [路由] 分流模式已热切换为: bypass-cn\n[12:01:04] [Naive] Listening on socks://127.0.0.1:10808\n[12:01:09] [系统] 更新成功 [chinalist]：64210 条有效规则".into(),
         );
@@ -1512,15 +1589,37 @@ mod tests {
                 uot: "UoT v2".into(),
                 is_active: false,
                 is_backup: true,
-                latency: "210 ms".into(),
-                latency_level: 3,
+                latency: "88 ms".into(),
+                latency_level: 2,
             },
             NodeRow {
                 id: "n3".into(),
+                remark: "SG-Singapore-Direct".into(),
+                endpoint: "sg03.example.com:443".into(),
+                protocol: "HTTPS".into(),
+                uot: "UoT v2".into(),
+                is_active: false,
+                is_backup: false,
+                latency: "164 ms".into(),
+                latency_level: 3,
+            },
+            NodeRow {
+                id: "n4".into(),
+                remark: "TW-Taipei-Edge".into(),
+                endpoint: "tw04.example.com:443".into(),
+                protocol: "HTTPS".into(),
+                uot: "UoT v1".into(),
+                is_active: false,
+                is_backup: false,
+                latency: "56 ms".into(),
+                latency_level: 2,
+            },
+            NodeRow {
+                id: "n5".into(),
                 remark: "US-LosAngeles-Node-With-Long-Remark".into(),
                 endpoint: "us-west-long-domain.example.com:443".into(),
                 protocol: "HTTPS".into(),
-                uot: "UoT v1".into(),
+                uot: "UDP关".into(),
                 is_active: false,
                 is_backup: false,
                 latency: "超时".into(),
@@ -1532,15 +1631,22 @@ mod tests {
                 key: "chinalist".into(),
                 label: "大陆域名白名单 (dnsmasq-china-list)".into(),
                 entries: "64210".into(),
-                updated_at: "2026-12-21 12:00".into(),
+                updated_at: "12-21 12:00".into(),
                 has_backup: true,
             },
             RuleRow {
                 key: "gfwlist".into(),
                 label: "海外代理名单 (GFWList)".into(),
                 entries: "5842".into(),
-                updated_at: "2026-12-21 12:00".into(),
+                updated_at: "12-21 12:00".into(),
                 has_backup: false,
+            },
+            RuleRow {
+                key: "chnroute".into(),
+                label: "大陆 IPv4 网段 (chnroute)".into(),
+                entries: "4218".into(),
+                updated_at: "12-21 12:00".into(),
+                has_backup: true,
             },
         ]))));
         win.show().expect("show software window");
@@ -1557,7 +1663,6 @@ mod tests {
             sw_window.draw_if_needed(|renderer| {
                 renderer.render(&mut buf, w as usize);
             });
-            // Ensure we rendered non-blank pixels and expected Light vs Dark canvas tone
             assert!(
                 buf.iter().any(|p| p.r > 15 || p.g > 15 || p.b > 15),
                 "rendered frame {name} should not be blank"
@@ -1586,87 +1691,82 @@ mod tests {
             }
         };
 
-        // Desktop 980x700 — macOS Light Mode
+        // Desktop 720x540 — macOS Light Mode (all 4 tabs + manual add drawer)
         win.set_is_android(false);
         win.set_theme_mode(1);
         assert!(!win.get_is_dark());
         win.set_active_tab(0);
-        win.set_routing_picker_open(false);
         win.set_selected_detail_id("".into());
         win.set_show_add_drawer(false);
-        render_shot("desktop_light_tab0_home", 980, 700, false);
+        render_shot("desktop_light_720_tab0_home", 720, 540, false);
 
-        win.set_routing_picker_open(true);
-        win.set_selected_detail_id("n1".into());
-        render_shot("desktop_light_tab0_expanded", 980, 700, false);
-
-        win.set_routing_picker_open(false);
-        win.set_selected_detail_id("".into());
         win.set_show_add_drawer(true);
         win.set_add_drawer_mode(1);
-        render_shot("desktop_light_tab0_drawer", 980, 700, false);
+        render_shot("desktop_light_720_tab0_drawer", 720, 540, false);
 
         win.set_show_add_drawer(false);
         win.set_active_tab(1);
-        render_shot("desktop_light_tab1_config", 980, 700, false);
+        render_shot("desktop_light_720_tab1_config", 720, 540, false);
 
         win.set_active_tab(2);
-        render_shot("desktop_light_tab2_data", 980, 700, false);
+        render_shot("desktop_light_720_tab2_data", 720, 540, false);
 
         win.set_active_tab(3);
-        render_shot("desktop_light_tab3_settings", 980, 700, false);
+        win.set_update_section_open(false);
+        win.set_backup_section_open(false);
+        render_shot("desktop_light_720_tab3_settings", 720, 540, false);
 
-        // Desktop 980x700 — macOS Dark Mode (Sequoia graphite)
+        // Desktop 720x540 — macOS Dark Mode (all 4 tabs + manual add drawer)
         win.set_theme_mode(2);
         assert!(win.get_is_dark());
         win.set_active_tab(0);
-        win.set_routing_picker_open(false);
-        win.set_selected_detail_id("".into());
-        win.set_show_add_drawer(false);
-        render_shot("desktop_dark_tab0_home", 980, 700, true);
-
-        win.set_routing_picker_open(true);
         win.set_selected_detail_id("n1".into());
-        render_shot("desktop_dark_tab0_expanded", 980, 700, true);
-
-        win.set_routing_picker_open(false);
-        win.set_selected_detail_id("".into());
-        win.set_active_tab(1);
-        render_shot("desktop_dark_tab1_config", 980, 700, true);
-
-        win.set_active_tab(2);
-        render_shot("desktop_dark_tab2_data", 980, 700, true);
-
-        win.set_active_tab(3);
-        render_shot("desktop_dark_tab3_settings", 980, 700, true);
-
-        // Mobile 360x720 (Android compact mode) — Light & Dark
-        win.set_is_android(true);
-        win.set_theme_mode(1);
-        win.set_active_tab(0);
-        win.set_routing_picker_open(false);
-        win.set_selected_detail_id("n2".into());
         win.set_show_add_drawer(false);
-        render_shot("mobile_light_360_tab0_home", 360, 720, false);
+        render_shot("desktop_dark_720_tab0_home", 720, 540, true);
 
         win.set_selected_detail_id("".into());
         win.set_show_add_drawer(true);
         win.set_add_drawer_mode(1);
-        render_shot("mobile_light_360_tab0_drawer", 360, 720, false);
+        render_shot("desktop_dark_720_tab0_drawer", 720, 540, true);
 
         win.set_show_add_drawer(false);
         win.set_active_tab(1);
-        render_shot("mobile_light_360_tab1_config", 360, 720, false);
+        render_shot("desktop_dark_720_tab1_config", 720, 540, true);
 
         win.set_active_tab(2);
-        render_shot("mobile_light_360_tab2_data", 360, 720, false);
+        render_shot("desktop_dark_720_tab2_data", 720, 540, true);
 
         win.set_active_tab(3);
-        render_shot("mobile_light_360_tab3_settings", 360, 720, false);
+        win.set_update_section_open(false);
+        win.set_backup_section_open(false);
+        render_shot("desktop_dark_720_tab3_settings", 720, 540, true);
+
+        // Mobile 360x680 (Android compact mode) — Light (all 4 tabs + drawer) & Dark Home
+        win.set_is_android(true);
+        win.set_theme_mode(1);
+        win.set_active_tab(0);
+        win.set_selected_detail_id("n2".into());
+        win.set_show_add_drawer(false);
+        render_shot("mobile_light_360_tab0_home", 360, 680, false);
+
+        win.set_selected_detail_id("".into());
+        win.set_show_add_drawer(true);
+        win.set_add_drawer_mode(1);
+        render_shot("mobile_light_360_tab0_drawer", 360, 680, false);
+
+        win.set_show_add_drawer(false);
+        win.set_active_tab(1);
+        render_shot("mobile_light_360_tab1_config", 360, 680, false);
+
+        win.set_active_tab(2);
+        render_shot("mobile_light_360_tab2_data", 360, 680, false);
+
+        win.set_active_tab(3);
+        render_shot("mobile_light_360_tab3_settings", 360, 680, false);
 
         win.set_theme_mode(2);
         win.set_active_tab(0);
         win.set_selected_detail_id("n2".into());
-        render_shot("mobile_dark_360_tab0_home", 360, 720, true);
+        render_shot("mobile_dark_360_tab0_home", 360, 680, true);
     }
 }

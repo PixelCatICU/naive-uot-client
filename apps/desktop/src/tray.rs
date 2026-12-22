@@ -123,13 +123,13 @@ fn build_tray_icon(running: bool) -> Result<Icon, String> {
 }
 
 /// Renders a crisp 32x32 (`@2x` Retina) minimalist paper-plane tray icon matching the
-/// macOS Sequoia app icon via 4x4 supersampled exact SDF geometry.
+/// Apple Pro Titanium app icon via 4x4 supersampled exact SDF geometry.
 ///
 /// - macOS: monochrome black template pixels with alpha (`set_icon_as_template(true)`) so
 ///   AppKit automatically adapts to Light and Dark menu bars; stopped renders a crisp hollow
 ///   outline paper plane while running renders a solid filled plane with a bottom-right dot.
-/// - Windows/Linux: vibrant macOS royal-blue squircle badge with crisp two-facet white paper
-///   plane and an emerald active badge dot when running.
+/// - Windows/Linux: Space Black Titanium squircle badge with pure-white & emerald-mint
+///   two-facet paper plane and an emerald active badge dot when running.
 fn render_tray_rgba(running: bool) -> (Vec<u8>, u32) {
     #[cfg(target_os = "macos")]
     {
@@ -380,8 +380,9 @@ fn sd_rounded_box(px: f32, py: f32, cx: f32, cy: f32, hx: f32, hy: f32, r: f32) 
     (ox * ox + oy * oy).sqrt() + qx.max(qy).min(0.0) - r
 }
 
-/// Windows / Linux full-color tray icon: vibrant macOS Sequoia royal-blue squircle badge
-/// carrying the two-facet white paper plane, plus an emerald active dot when running.
+/// Windows / Linux full-color tray icon: Apple Space Black Titanium squircle badge
+/// carrying the pure-white & emerald-mint two-facet paper plane, plus an emerald active dot
+/// when running (zero blue).
 #[cfg(any(not(target_os = "macos"), test))]
 fn render_tray_rgba_color(running: bool) -> (Vec<u8>, u32) {
     let plane = PlaneQuad::unified(16.4, 15.6, 0.0365);
@@ -389,47 +390,80 @@ fn render_tray_rgba_color(running: bool) -> (Vec<u8>, u32) {
     render_supersampled(|x, y| {
         let mut color = [0.0f32; 4];
 
-        // 1. macOS Sequoia blue-to-indigo squircle badge
+        // 1. Apple Space Black / Titanium Graphite squircle badge
         let d_box = sd_rounded_box(x, y, 16.0, 16.0, 14.0, 14.0, 6.4);
         if d_box <= 0.0 {
             let diag_t = ((x - 2.0) + (y - 2.0)) / 56.0;
             let bg = if running {
-                if diag_t < 0.55 {
+                if diag_t < 0.52 {
                     lerp_rgb(
-                        [52.0 / 255.0, 152.0 / 255.0, 1.0],
-                        [29.0 / 255.0, 94.0 / 255.0, 1.0],
-                        diag_t / 0.55,
+                        [43.0 / 255.0, 44.0 / 255.0, 49.0 / 255.0], // #2b2c31
+                        [26.0 / 255.0, 27.0 / 255.0, 31.0 / 255.0], // #1a1b1f
+                        diag_t / 0.52,
                     )
                 } else {
                     lerp_rgb(
-                        [29.0 / 255.0, 94.0 / 255.0, 1.0],
-                        [63.0 / 255.0, 55.0 / 255.0, 201.0 / 255.0],
-                        (diag_t - 0.55) / 0.45,
+                        [26.0 / 255.0, 27.0 / 255.0, 31.0 / 255.0], // #1a1b1f
+                        [15.0 / 255.0, 16.0 / 255.0, 19.0 / 255.0], // #0f1013
+                        (diag_t - 0.52) / 0.48,
                     )
                 }
             } else {
-                // Slightly muted steel-blue when stopped so active state stands out clearly
+                // Slightly softer matte titanium graphite when stopped so active state pops
                 lerp_rgb(
-                    [71.0 / 255.0, 118.0 / 255.0, 196.0 / 255.0],
-                    [56.0 / 255.0, 66.0 / 255.0, 138.0 / 255.0],
+                    [56.0 / 255.0, 57.0 / 255.0, 62.0 / 255.0], // #38393e
+                    [32.0 / 255.0, 33.0 / 255.0, 37.0 / 255.0], // #202125
                     diag_t,
                 )
             };
             color = [bg[0], bg[1], bg[2], 1.0];
 
-            // Crisp top inner specular highlight
-            if d_box > -1.2 {
-                let top_t = ((20.0 - y) / 18.0).clamp(0.0, 1.0);
-                color = blend_over(color, [1.0, 1.0, 1.0, 0.38 * top_t]);
+            // Subtle emerald-mint ambient glow softly illuminating behind the center emblem
+            if running {
+                let gx = x - 17.0;
+                let gy = y - 16.6;
+                let gr = (gx * gx + gy * gy).sqrt() / 13.5;
+                if gr < 1.0 {
+                    let glow_a = 0.16 * (1.0 - gr) * (1.0 - gr);
+                    color = blend_over(
+                        color,
+                        [16.0 / 255.0, 185.0 / 255.0, 129.0 / 255.0, glow_a],
+                    );
+                }
             }
 
-            // 2. Two-facet crisp white paper plane
+            // Crisp top inner titanium specular highlight (rgba(255,255,255,0.22 -> 0.05))
+            if d_box > -1.2 {
+                let top_t = ((30.0 - y) / 28.0).clamp(0.0, 1.0);
+                let rim_a = lerp(0.05, 0.24, top_t);
+                color = blend_over(color, [1.0, 1.0, 1.0, rim_a]);
+            }
+
+            // 2. Two-facet paper plane: pure-white upper wing + emerald-mint lower wing
             let d_plane = plane.sd(x, y) - 0.45;
             if d_plane <= 0.0 {
                 let rgb = if plane.is_lower_facet(x, y) {
-                    [204.0 / 255.0, 224.0 / 255.0, 254.0 / 255.0]
+                    let wing_t = ((y - 9.0) / 16.0).clamp(0.0, 1.0);
+                    if running {
+                        lerp_rgb(
+                            [52.0 / 255.0, 211.0 / 255.0, 153.0 / 255.0], // #34d399
+                            [16.0 / 255.0, 185.0 / 255.0, 129.0 / 255.0], // #10b981
+                            wing_t,
+                        )
+                    } else {
+                        lerp_rgb(
+                            [45.0 / 255.0, 168.0 / 255.0, 126.0 / 255.0], // muted emerald-mint
+                            [22.0 / 255.0, 134.0 / 255.0, 97.0 / 255.0],
+                            wing_t,
+                        )
+                    }
                 } else {
-                    [1.0, 1.0, 1.0]
+                    let upper_t = ((y - 9.0) / 14.0).clamp(0.0, 1.0);
+                    lerp_rgb(
+                        [1.0, 1.0, 1.0],
+                        [238.0 / 255.0, 240.0 / 255.0, 243.0 / 255.0], // #eef0f3
+                        upper_t,
+                    )
                 };
                 color = blend_over(color, [rgb[0], rgb[1], rgb[2], 1.0]);
             }
@@ -441,8 +475,8 @@ fn render_tray_rgba_color(running: bool) -> (Vec<u8>, u32) {
             let by = y - 25.2;
             let d_dot = (bx * bx + by * by).sqrt();
             if d_dot <= 5.2 {
-                // Subtle dark cutout ring for crisp separation on light/dark taskbars
-                color = [15.0 / 255.0, 23.0 / 255.0, 66.0 / 255.0, 1.0];
+                // Space Black charcoal cutout ring for crisp separation on light/dark taskbars
+                color = [15.0 / 255.0, 16.0 / 255.0, 19.0 / 255.0, 1.0];
                 if d_dot <= 3.7 {
                     let dot_t = ((bx + by + 7.4) / 14.8).clamp(0.0, 1.0);
                     let dot_rgb = lerp_rgb(
@@ -508,5 +542,17 @@ mod tests {
         assert_eq!(s1, 32);
         assert_eq!(s2, 32);
         assert_ne!(stopped, running);
+
+        // Verify zero blue-dominant pixels in either state (Space Black Titanium + white/emerald only)
+        for (label, buf) in [("stopped", &stopped), ("running", &running)] {
+            for px in buf.chunks_exact(4) {
+                if px[3] > 16 {
+                    assert!(
+                        !(px[2] > px[0].saturating_add(12) && px[2] > px[1].saturating_add(12)),
+                        "{label} tray pixel must not be blue-dominant: rgba={px:?}"
+                    );
+                }
+            }
+        }
     }
 }

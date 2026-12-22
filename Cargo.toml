@@ -10,7 +10,7 @@ exclude = [
 ]
 
 [workspace.package]
-version = "1.0.4"
+version = "1.0.5"
 edition = "2021"
 license = "GPL-3.0-or-later"
 authors = ["PixelCatICU <PixelCatICU@users.noreply.github.com>"]

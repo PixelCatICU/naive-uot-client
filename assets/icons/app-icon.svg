@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
   <defs>
-    <!-- Exact Apple macOS Sequoia Continuous Squircle (824x824 centered in 1024x1024) -->
+    <!-- Exact Apple macOS HIG Continuous Squircle (n≈5, 824x824 centered in 1024x1024) -->
     <path id="squircle-shape"
           d="M 383.41 100.00 L 640.59 100.00 C 722.19 100.00, 763.00 100.00, 806.92 113.89 C 854.88 131.34, 892.66 169.12, 910.11 217.08 C 924.00 261.00, 924.00 301.81, 924.00 383.41 L 924.00 640.59 C 924.00 722.19, 924.00 763.00, 910.11 806.92 C 892.66 854.88, 854.88 892.66, 806.92 910.11 C 763.00 924.00, 722.19 924.00, 640.59 924.00 L 383.41 924.00 C 301.81 924.00, 261.00 924.00, 217.08 910.11 C 169.12 892.66, 131.34 854.88, 113.89 806.92 C 100.00 763.00, 100.00 722.19, 100.00 640.59 L 100.00 383.41 C 100.00 301.81, 100.00 261.00, 113.89 217.08 C 131.34 169.12, 169.12 131.34, 217.08 113.89 C 261.00 100.00, 301.81 100.00, 383.41 100.00 Z"/>
 
@@ -16,79 +16,85 @@
       <use href="#plane-shape"/>
     </clipPath>
 
-    <!-- Serene Apple Glass Royal-Blue to Indigo Background Gradient -->
+    <!-- Apple Space Black / Titanium Graphite Glass Gradient -->
     <linearGradient id="bg-grad" x1="120" y1="100" x2="904" y2="924" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#3498ff"/>
-      <stop offset="28%" stop-color="#0a84ff"/>
-      <stop offset="64%" stop-color="#1d5eff"/>
-      <stop offset="100%" stop-color="#3f37c9"/>
+      <stop offset="0%" stop-color="#2b2c31"/>
+      <stop offset="52%" stop-color="#1a1b1f"/>
+      <stop offset="100%" stop-color="#0f1013"/>
     </linearGradient>
 
-    <!-- Subtle Luminous Top Glass Sheen -->
-    <radialGradient id="top-sheen" cx="440" cy="220" fx="420" fy="120" r="580" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.24"/>
-      <stop offset="45%" stop-color="#88d0ff" stop-opacity="0.10"/>
-      <stop offset="100%" stop-color="#3498ff" stop-opacity="0"/>
+    <!-- Subtle Neutral Titanium Top-Left Glass Sheen -->
+    <radialGradient id="top-sheen" cx="350" cy="190" fx="330" fy="130" r="540" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.11"/>
+      <stop offset="48%" stop-color="#ffffff" stop-opacity="0.03"/>
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0"/>
     </radialGradient>
 
-    <!-- Soft Bottom-Right Indigo Depth Vignette -->
-    <radialGradient id="bottom-depth" cx="844" cy="844" fx="884" fy="884" r="600" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#2d1f96" stop-opacity="0.26"/>
-      <stop offset="50%" stop-color="#362bb0" stop-opacity="0.10"/>
-      <stop offset="100%" stop-color="#3f37c9" stop-opacity="0"/>
+    <!-- Subtle Soft Emerald-Mint Ambient Backlight Behind Emblem -->
+    <radialGradient id="emerald-glow" cx="550" cy="535" fx="550" fy="535" r="430" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#10b981" stop-opacity="0.15"/>
+      <stop offset="48%" stop-color="#10b981" stop-opacity="0.07"/>
+      <stop offset="100%" stop-color="#10b981" stop-opacity="0"/>
     </radialGradient>
 
-    <!-- Crisp 1px Top Inner Specular Highlight Rim -->
+    <!-- Soft Bottom-Right Charcoal Depth Vignette -->
+    <radialGradient id="bottom-depth" cx="860" cy="860" fx="890" fy="890" r="520" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#050507" stop-opacity="0.34"/>
+      <stop offset="55%" stop-color="#050507" stop-opacity="0.10"/>
+      <stop offset="100%" stop-color="#050507" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- Crisp Top Inner Titanium Specular Highlight Rim -->
     <linearGradient id="inner-rim" x1="512" y1="100" x2="512" y2="924" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.64"/>
-      <stop offset="22%" stop-color="#ffffff" stop-opacity="0.22"/>
-      <stop offset="68%" stop-color="#ffffff" stop-opacity="0.04"/>
-      <stop offset="100%" stop-color="#14184e" stop-opacity="0.16"/>
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.24"/>
+      <stop offset="22%" stop-color="#ffffff" stop-opacity="0.12"/>
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0.05"/>
     </linearGradient>
 
-    <!-- Paper-Plane Sunlit Pure-White Upper Facet -->
+    <!-- Paper-Plane Pure-White Upper Primary Wing -->
     <linearGradient id="plane-upper" x1="320" y1="300" x2="560" y2="620" gradientUnits="userSpaceOnUse">
       <stop offset="0%" stop-color="#ffffff"/>
-      <stop offset="100%" stop-color="#f5f9ff"/>
+      <stop offset="100%" stop-color="#eef0f3"/>
     </linearGradient>
 
-    <!-- Paper-Plane Subtle Silver-Blue Underside Facet -->
+    <!-- Paper-Plane Vibrant Apple Emerald-Mint Lower Folded Wing -->
     <linearGradient id="plane-lower" x1="738.27" y1="285.73" x2="547.36" y2="779.29" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#dfedff"/>
-      <stop offset="100%" stop-color="#b8d4fd"/>
+      <stop offset="0%" stop-color="#34d399"/>
+      <stop offset="100%" stop-color="#10b981"/>
     </linearGradient>
 
-    <!-- Soft Apple HIG Tile Elevation Drop Shadow -->
+    <!-- Soft Neutral Apple HIG Tile Elevation Drop Shadow -->
     <filter id="tile-shadow" x="-15%" y="-15%" width="130%" height="135%">
-      <feDropShadow dx="0" dy="18" stdDeviation="16" flood-color="#09102e" flood-opacity="0.26"/>
-      <feDropShadow dx="0" dy="5" stdDeviation="5" flood-color="#09102e" flood-opacity="0.14"/>
+      <feDropShadow dx="0" dy="18" stdDeviation="16" flood-color="#000000" flood-opacity="0.32"/>
+      <feDropShadow dx="0" dy="5" stdDeviation="5" flood-color="#000000" flood-opacity="0.18"/>
     </filter>
 
-    <!-- Soft Glyph Floating Shadow -->
+    <!-- Soft Floating Depth Shadow Beneath Emblem -->
     <filter id="plane-shadow" x="-20%" y="-20%" width="140%" height="145%">
-      <feDropShadow dx="4" dy="20" stdDeviation="17" flood-color="#0a1448" flood-opacity="0.34"/>
+      <feDropShadow dx="4" dy="20" stdDeviation="18" flood-color="#000000" flood-opacity="0.46"/>
+      <feDropShadow dx="2" dy="8" stdDeviation="6" flood-color="#000000" flood-opacity="0.24"/>
     </filter>
   </defs>
 
-  <!-- Base Tile Drop Shadow -->
-  <use href="#squircle-shape" fill="#1d5eff" filter="url(#tile-shadow)"/>
+  <!-- Base Tile Elevation Shadow -->
+  <use href="#squircle-shape" fill="#1a1b1f" filter="url(#tile-shadow)"/>
 
-  <!-- Clipped Apple Glass Squircle Surface -->
+  <!-- Clipped Apple Space Black Titanium Glass Squircle -->
   <g clip-path="url(#squircle-clip)">
     <rect x="100" y="100" width="824" height="824" fill="url(#bg-grad)"/>
     <rect x="100" y="100" width="824" height="824" fill="url(#top-sheen)"/>
+    <rect x="100" y="100" width="824" height="824" fill="url(#emerald-glow)"/>
     <rect x="100" y="100" width="824" height="824" fill="url(#bottom-depth)"/>
 
-    <!-- Swift Paper-Plane Glyph Shadow -->
-    <use href="#plane-shape" fill="#ffffff" filter="url(#plane-shadow)"/>
-
-    <!-- Two-Facet Sculpted Paper Plane (seamless clipped lower facet) -->
-    <g clip-path="url(#plane-clip)">
-      <rect x="200" y="200" width="624" height="624" fill="url(#plane-upper)"/>
-      <polygon points="1024,0 0,1024 1024,1024" fill="url(#plane-lower)"/>
+    <!-- Two-Facet Sculpted Paper Plane (Pure White Upper + Apple Emerald-Mint Lower) with Clean Drop Shadow -->
+    <g filter="url(#plane-shadow)">
+      <g clip-path="url(#plane-clip)">
+        <rect x="200" y="200" width="624" height="624" fill="url(#plane-upper)"/>
+        <polygon points="1024,0 0,1024 1024,1024" fill="url(#plane-lower)"/>
+      </g>
     </g>
 
-    <!-- Crisp Inner Specular Bevel Highlight -->
-    <use href="#squircle-shape" fill="none" stroke="url(#inner-rim)" stroke-width="5"/>
+    <!-- Crisp Top Inner Titanium Specular Highlight -->
+    <use href="#squircle-shape" fill="none" stroke="url(#inner-rim)" stroke-width="4"/>
   </g>
 </svg>

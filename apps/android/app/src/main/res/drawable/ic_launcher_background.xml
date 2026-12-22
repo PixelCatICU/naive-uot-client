@@ -6,7 +6,7 @@
     android:viewportWidth="108"
     android:viewportHeight="108">
 
-    <!-- Full-Bleed Royal-Blue to Indigo Gradient -->
+    <!-- Full-Bleed Apple Space Black / Titanium Graphite Gradient -->
     <path android:pathData="M0,0h108v108h-108z">
         <aapt:attr name="android:fillColor">
             <gradient
@@ -15,40 +15,54 @@
                 android:startY="0"
                 android:endX="104"
                 android:endY="108">
-                <item android:offset="0.0" android:color="#FF3498FF" />
-                <item android:offset="0.28" android:color="#FF0A84FF" />
-                <item android:offset="0.64" android:color="#FF1D5EFF" />
-                <item android:offset="1.0" android:color="#FF3F37C9" />
+                <item android:offset="0.0" android:color="#FF2B2C31" />
+                <item android:offset="0.52" android:color="#FF1A1B1F" />
+                <item android:offset="1.0" android:color="#FF0F1013" />
             </gradient>
         </aapt:attr>
     </path>
 
-    <!-- Subtle Luminous Top Glass Sheen -->
+    <!-- Subtle Neutral Titanium Top-Left Glass Sheen -->
     <path android:pathData="M0,0h108v108h-108z">
         <aapt:attr name="android:fillColor">
             <gradient
                 android:type="radial"
-                android:centerX="45"
-                android:centerY="18"
-                android:gradientRadius="68">
-                <item android:offset="0.0" android:color="#3DFFFFFF" />
-                <item android:offset="0.45" android:color="#1A88D0FF" />
-                <item android:offset="1.0" android:color="#003498FF" />
+                android:centerX="36"
+                android:centerY="16"
+                android:gradientRadius="62">
+                <item android:offset="0.0" android:color="#1CFFFFFF" />
+                <item android:offset="0.48" android:color="#08FFFFFF" />
+                <item android:offset="1.0" android:color="#00FFFFFF" />
             </gradient>
         </aapt:attr>
     </path>
 
-    <!-- Soft Bottom-Right Indigo Depth -->
+    <!-- Soft Emerald-Mint Ambient Backlight Behind Emblem -->
+    <path android:pathData="M0,0h108v108h-108z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="radial"
+                android:centerX="58"
+                android:centerY="56"
+                android:gradientRadius="46">
+                <item android:offset="0.0" android:color="#2610B981" />
+                <item android:offset="0.48" android:color="#1210B981" />
+                <item android:offset="1.0" android:color="#0010B981" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Soft Bottom-Right Charcoal Depth Vignette -->
     <path android:pathData="M0,0h108v108h-108z">
         <aapt:attr name="android:fillColor">
             <gradient
                 android:type="radial"
                 android:centerX="96"
                 android:centerY="96"
-                android:gradientRadius="72">
-                <item android:offset="0.0" android:color="#422D1F96" />
-                <item android:offset="0.5" android:color="#1A362BB0" />
-                <item android:offset="1.0" android:color="#003F37C9" />
+                android:gradientRadius="66">
+                <item android:offset="0.0" android:color="#54050507" />
+                <item android:offset="0.55" android:color="#1A050507" />
+                <item android:offset="1.0" android:color="#00050507" />
             </gradient>
         </aapt:attr>
     </path>
