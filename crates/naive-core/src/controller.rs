@@ -1,6 +1,7 @@
 //! High-level unified EngineController shared by Desktop (macOS/Win/Linux) and Android.
 
 use crate::config::{AppConfig, RoutingMode};
+use crate::dns::fakeip::{is_rfc2544_benchmark, FakeIpPool};
 use crate::dns::wire::{build_query, QTYPE_A};
 use crate::dns::SplitDnsService;
 use crate::inbound::mixed::serve_mixed_listener;
@@ -8,9 +9,11 @@ use crate::inbound::tun_stack::run_tun_stack;
 use crate::inbound::{DirectDnsCache, RouterContext, TrafficStats, UpstreamManager};
 use crate::log_buf::{LogCategory, LogStore};
 use crate::naive_proc::{locate_naive_binary, query_naive_version, NaiveProcess};
+use crate::router::ip_radix::is_private_or_reserved;
 use crate::router::{RuleEngine, RuleStats};
 use crate::socks5::{dial_direct_tcp, socks5_connect, socks5_connect_addr, TargetAddr};
 use crate::uot::UotConn;
+use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -22,6 +25,7 @@ use tokio::sync::{mpsc, Mutex as AsyncMutex};
 use tokio::task::JoinHandle;
 
 pub type TunChannels = (mpsc::Receiver<Vec<u8>>, mpsc::Sender<Vec<u8>>);
+type PreResolvedHostCache = HashMap<String, (Vec<IpAddr>, Instant)>;
 
 #[derive(Debug, Clone, Default)]
 pub struct ProbeItem {
@@ -78,6 +82,10 @@ pub struct EngineController {
     lifecycle: Arc<AsyncMutex<()>>,
     last_rule_stats: Arc<RwLock<RuleStats>>,
     version_cache: Arc<StdMutex<CachedVersion>>,
+    /// Short-lived cache of node hostnames resolved during `collect_tun_bypass_ips()` before
+    /// system DNS is switched to TUN (`172.19.0.2`), preventing macOS startup DNS deadlocks
+    /// and guaranteeing `naive` `host-resolver-rules` match the exact installed bypass routes.
+    pre_resolved_hosts: StdMutex<PreResolvedHostCache>,
     probe_seq: AtomicU64,
     config_revision: AtomicU64,
 }
@@ -96,6 +104,7 @@ impl EngineController {
             lifecycle: Arc::new(AsyncMutex::new(())),
             last_rule_stats: Arc::new(RwLock::new(RuleStats::default())),
             version_cache: Arc::new(StdMutex::new(CachedVersion::default())),
+            pre_resolved_hosts: StdMutex::new(HashMap::new()),
             probe_seq: AtomicU64::new(1),
             config_revision: AtomicU64::new(1),
         })
@@ -223,8 +232,114 @@ impl EngineController {
         ver
     }
 
-    /// Start naive core + mixed proxy + optional TUN packet channels (for Android VpnService or Desktop TUN).
+    fn cache_pre_resolved_host(&self, host: &str, ips: Vec<IpAddr>) {
+        if ips.is_empty() {
+            return;
+        }
+        let key = host.trim().to_ascii_lowercase();
+        if key.is_empty() {
+            return;
+        }
+        let mut cache = self.pre_resolved_hosts.lock().unwrap();
+        let now = Instant::now();
+        cache.retain(|_, (_, ts)| now.saturating_duration_since(*ts) < Duration::from_secs(60));
+        cache.insert(key, (ips, now));
+    }
+
+    fn get_pre_resolved_host(&self, host: &str) -> Option<Vec<IpAddr>> {
+        let key = host.trim().to_ascii_lowercase();
+        if key.is_empty() {
+            return None;
+        }
+        let now = Instant::now();
+        let cache = self.pre_resolved_hosts.lock().unwrap();
+        cache.get(&key).and_then(|(ips, ts)| {
+            if now.saturating_duration_since(*ts) < Duration::from_secs(60) && !ips.is_empty() {
+                Some(ips.clone())
+            } else {
+                None
+            }
+        })
+    }
+
+    /// Collect deduplicated public unicast IPs that must bypass desktop TUN routes
+    /// (active & backup node `server` + `host_resolver_ip`, plus configured `dns.cn_servers`).
+    pub async fn collect_tun_bypass_ips(&self) -> Vec<IpAddr> {
+        let cfg = self.config();
+        let fakeip = FakeIpPool::new(&cfg.dns.fakeip_v4, &cfg.dns.fakeip_v6);
+        let mut out: Vec<IpAddr> = Vec::new();
+
+        let push_if_valid = |ip: IpAddr, out: &mut Vec<IpAddr>| {
+            if !is_private_or_reserved(ip)
+                && !fakeip.is_fake_ip(ip)
+                && !is_rfc2544_benchmark(ip)
+                && !out.contains(&ip)
+            {
+                out.push(ip);
+            }
+        };
+
+        let mut nodes_to_collect = Vec::new();
+        if let Some(primary) = cfg.active_node() {
+            nodes_to_collect.push(primary.clone());
+        }
+        if let Some(backup) = cfg.backup_node() {
+            nodes_to_collect.push(backup.clone());
+        }
+
+        for node in &nodes_to_collect {
+            if let Some(ip) = parse_ip_literal(&node.host_resolver_ip) {
+                push_if_valid(ip, &mut out);
+            }
+            let server = node.server.trim();
+            if server.is_empty() {
+                continue;
+            }
+            if let Some(ip) = parse_ip_literal(server) {
+                push_if_valid(ip, &mut out);
+            } else if let Ok(Ok(addrs)) = tokio::time::timeout(
+                Duration::from_secs(3),
+                tokio::net::lookup_host((server, node.port)),
+            )
+            .await
+            {
+                let mut host_ips = Vec::new();
+                for sa in addrs {
+                    let ip = sa.ip();
+                    if !fakeip.is_fake_ip(ip) && !is_rfc2544_benchmark(ip) {
+                        if !host_ips.contains(&ip) {
+                            host_ips.push(ip);
+                        }
+                        push_if_valid(ip, &mut out);
+                    }
+                }
+                self.cache_pre_resolved_host(server, host_ips);
+            }
+        }
+
+        for srv in &cfg.dns.cn_servers {
+            if let Some(ip) = parse_dns_server_ip(srv) {
+                push_if_valid(ip, &mut out);
+            }
+        }
+
+        out
+    }
+
+    /// Start naive core + mixed proxy + optional TUN packet channels (default outbound options: `0, 0`).
+    /// Preserves 100% source compatibility for Android VpnService and existing callers.
     pub async fn start_with_tun(&self, tun_channels: Option<TunChannels>) -> Result<(), String> {
+        self.start_with_tun_opts(tun_channels, 0, 0).await
+    }
+
+    /// Start naive core + mixed proxy + optional TUN packet channels with explicit outbound
+    /// anti-loop socket binding (`outbound_ifindex` for macOS `IP_BOUND_IF`, `so_mark` for Linux `SO_MARK`).
+    pub async fn start_with_tun_opts(
+        &self,
+        tun_channels: Option<TunChannels>,
+        outbound_ifindex: u32,
+        so_mark: u32,
+    ) -> Result<(), String> {
         let _life = self.lifecycle.lock().await;
         self.stop_locked().await;
 
@@ -245,56 +360,33 @@ impl EngineController {
             .await
             .map_err(|e| format!("本地混合代理端口 {mixed_addr} 绑定失败: {e}"))?;
 
-        // Pre-resolve proxy server IPs for anti-loop bypass and naive host-resolver-rules injection
+        // Pre-resolve proxy server IPs for anti-loop bypass and naive host-resolver-rules injection.
+        // Prefer freshly pre-resolved IPs from `collect_tun_bypass_ips()`; if absent and
+        // `outbound_ifindex != 0` (macOS TUN DNS already set to 172.19.0.2), resolve via a bound
+        // CN UDP DNS query instead of OS `lookup_host` to avoid a startup DNS deadlock.
         let mut server_ips = Vec::new();
-        let mut primary_resolved_ip: Option<IpAddr> = None;
-        if let Ok(ip) = primary.host_resolver_ip.trim().parse::<IpAddr>() {
-            server_ips.push(ip);
-        }
-        if let Ok(addrs) = tokio::net::lookup_host((primary.server.as_str(), primary.port)).await {
-            let mut first_ip = None;
-            for sa in addrs {
-                let ip = sa.ip();
-                if first_ip.is_none() {
-                    first_ip = Some(ip);
-                }
-                if primary_resolved_ip.is_none() && ip.is_ipv4() {
-                    primary_resolved_ip = Some(ip);
-                }
-                if !server_ips.contains(&ip) {
-                    server_ips.push(ip);
-                }
-            }
-            if primary_resolved_ip.is_none() {
-                primary_resolved_ip = first_ip;
-            }
-        }
-        let mut backup_resolved_ip: Option<IpAddr> = None;
-        if let Some(ref b) = backup {
-            if let Ok(ip) = b.host_resolver_ip.trim().parse::<IpAddr>() {
-                if !server_ips.contains(&ip) {
-                    server_ips.push(ip);
-                }
-            }
-            if let Ok(addrs) = tokio::net::lookup_host((b.server.as_str(), b.port)).await {
-                let mut first_ip = None;
-                for sa in addrs {
-                    let ip = sa.ip();
-                    if first_ip.is_none() {
-                        first_ip = Some(ip);
-                    }
-                    if backup_resolved_ip.is_none() && ip.is_ipv4() {
-                        backup_resolved_ip = Some(ip);
-                    }
-                    if !server_ips.contains(&ip) {
-                        server_ips.push(ip);
-                    }
-                }
-                if backup_resolved_ip.is_none() {
-                    backup_resolved_ip = first_ip;
-                }
-            }
-        }
+        let bootstrap_dns = if outbound_ifindex != 0 {
+            let empty_rules = Arc::new(RwLock::new(RuleEngine::build(&cfg, &self.rules_dir, &[])));
+            Some(SplitDnsService::new_with_outbound(
+                cfg.dns.clone(),
+                so_mark,
+                outbound_ifindex,
+                empty_rules,
+                Arc::new(String::new),
+            ))
+        } else {
+            None
+        };
+
+        let primary_resolved_ip = self
+            .resolve_node_ips(&primary, bootstrap_dns.as_deref(), &mut server_ips)
+            .await;
+        let backup_resolved_ip = if let Some(ref b) = backup {
+            self.resolve_node_ips(b, bootstrap_dns.as_deref(), &mut server_ips)
+                .await
+        } else {
+            None
+        };
 
         let run_dir = self.data_dir.join("run");
         let naive = NaiveProcess::start_with_ips(
@@ -328,9 +420,10 @@ impl EngineController {
         }
 
         let up_dns = upstream.clone();
-        let dns = SplitDnsService::new(
+        let dns = SplitDnsService::new_with_outbound(
             cfg.dns.clone(),
-            0,
+            so_mark,
+            outbound_ifindex,
             rules.clone(),
             Arc::new(move || up_dns.active_socks()),
         );
@@ -343,7 +436,8 @@ impl EngineController {
             upstream,
             stats: Arc::new(TrafficStats::default()),
             logs: self.logs.clone(),
-            so_mark: 0,
+            so_mark,
+            outbound_ifindex,
         });
 
         // Non-blocking tunnel pre-warm: once naive binds its local SOCKS5 port, open and close a
@@ -397,6 +491,63 @@ impl EngineController {
             ),
         );
         Ok(())
+    }
+
+    async fn resolve_node_ips(
+        &self,
+        node: &crate::config::NodeConfig,
+        bootstrap_dns: Option<&SplitDnsService>,
+        server_ips: &mut Vec<IpAddr>,
+    ) -> Option<IpAddr> {
+        if let Some(ip) = parse_ip_literal(&node.host_resolver_ip) {
+            if !server_ips.contains(&ip) {
+                server_ips.push(ip);
+            }
+        }
+        let server = node.server.trim();
+        if server.is_empty() {
+            return None;
+        }
+        if let Some(ip) = parse_ip_literal(server) {
+            if !server_ips.contains(&ip) {
+                server_ips.push(ip);
+            }
+            return Some(ip);
+        }
+
+        let candidates: Vec<IpAddr> = if let Some(cached) = self.get_pre_resolved_host(server) {
+            cached
+        } else if let Some(dns) = bootstrap_dns {
+            let mut ips = Vec::new();
+            if let Some(ip) = dns.resolve_direct_ip(server, false).await {
+                ips.push(ip);
+            }
+            ips
+        } else if let Ok(Ok(addrs)) = tokio::time::timeout(
+            Duration::from_secs(4),
+            tokio::net::lookup_host((server, node.port)),
+        )
+        .await
+        {
+            addrs.map(|sa| sa.ip()).collect()
+        } else {
+            Vec::new()
+        };
+
+        let mut first_ip = None;
+        let mut preferred_v4 = None;
+        for ip in candidates {
+            if first_ip.is_none() {
+                first_ip = Some(ip);
+            }
+            if preferred_v4.is_none() && ip.is_ipv4() {
+                preferred_v4 = Some(ip);
+            }
+            if !server_ips.contains(&ip) {
+                server_ips.push(ip);
+            }
+        }
+        preferred_v4.or(first_ip)
     }
 
     pub async fn stop(&self) {
@@ -545,19 +696,29 @@ impl EngineController {
     }
 
     pub async fn probe_connectivity(&self) -> ProbeReport {
-        let (socks_addr, uot_ver) = {
+        let (socks_addr, uot_ver, so_mark, outbound_ifindex) = {
             let guard = self.session.lock().unwrap();
             match &*guard {
-                Some(sess) => (sess.ctx.upstream.active_socks(), sess.ctx.cfg.uot_version),
+                Some(sess) => (
+                    sess.ctx.upstream.active_socks(),
+                    sess.ctx.cfg.uot_version,
+                    sess.ctx.so_mark,
+                    sess.ctx.outbound_ifindex,
+                ),
                 None => {
                     let c = self.config();
-                    (format!("127.0.0.1:{}", c.primary_socks_port), c.uot_version)
+                    (
+                        format!("127.0.0.1:{}", c.primary_socks_port),
+                        c.uot_version,
+                        0,
+                        0,
+                    )
                 }
             }
         };
 
         let (direct_cn, proxy_tcp, proxy_uot) = tokio::join!(
-            probe_direct_cn(),
+            probe_direct_cn(so_mark, outbound_ifindex),
             probe_socks_tcp(&socks_addr),
             probe_proxy_uot(&socks_addr, uot_ver)
         );
@@ -673,10 +834,29 @@ fn allocate_ephemeral_port() -> std::io::Result<u16> {
     Ok(l.local_addr()?.port())
 }
 
-async fn probe_direct_cn() -> ProbeItem {
+fn parse_ip_literal(raw: &str) -> Option<IpAddr> {
+    let trimmed = raw.trim().trim_matches(|c| c == '[' || c == ']');
+    if trimmed.is_empty() {
+        return None;
+    }
+    trimmed.parse::<IpAddr>().ok()
+}
+
+fn parse_dns_server_ip(raw: &str) -> Option<IpAddr> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Ok(sa) = trimmed.parse::<SocketAddr>() {
+        return Some(sa.ip());
+    }
+    parse_ip_literal(trimmed)
+}
+
+async fn probe_direct_cn(so_mark: u32, outbound_ifindex: u32) -> ProbeItem {
     let t0 = Instant::now();
     let dst = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(223, 5, 5, 5)), 443);
-    match dial_direct_tcp(dst, 0, Duration::from_secs(4)).await {
+    match dial_direct_tcp(dst, so_mark, outbound_ifindex, Duration::from_secs(4)).await {
         Ok(_) => ProbeItem {
             ok: true,
             latency_ms: t0.elapsed().as_millis() as u64,
@@ -828,6 +1008,7 @@ mod tests {
             stats: Arc::new(TrafficStats::default()),
             logs: ctrl.logs().clone(),
             so_mark: 0,
+            outbound_ifindex: 0,
         });
 
         // Spawn a harmless short-lived sleeper child so RunningSession is authentic
@@ -973,6 +1154,150 @@ mod tests {
                 ("node-2".to_string(), "la.example.com:8443".to_string()),
             ]
         );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn test_collect_tun_bypass_ips_deduplicates_and_filters_private_and_fakeip() {
+        let dir = std::env::temp_dir().join(format!(
+            "naive_ctrl_bypass_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let ctrl = EngineController::new(dir.clone());
+        let primary = crate::config::NodeConfig {
+            id: "n-primary".into(),
+            remark: "Primary".into(),
+            protocol: "https".into(),
+            server: "203.0.113.10".into(),
+            port: 443,
+            username: String::new(),
+            password: String::new(),
+            padding: true,
+            uot_version: 2,
+            insecure_concurrency: 1,
+            extra_headers: String::new(),
+            host_resolver_ip: "198.51.100.20".into(),
+            no_post_quantum: false,
+        };
+        let backup = crate::config::NodeConfig {
+            id: "n-backup".into(),
+            remark: "Backup".into(),
+            protocol: "https".into(),
+            server: "203.0.113.10".into(), // duplicate of primary
+            port: 443,
+            username: String::new(),
+            password: String::new(),
+            padding: true,
+            uot_version: 2,
+            insecure_concurrency: 1,
+            extra_headers: String::new(),
+            host_resolver_ip: "192.168.1.1".into(), // private -> must be excluded
+            no_post_quantum: false,
+        };
+        ctrl.update_config(|c| {
+            c.nodes = vec![primary, backup];
+            c.active_node_id = "n-primary".into();
+            c.backup_node_id = "n-backup".into();
+            c.dns.cn_servers = vec![
+                "223.5.5.5:53".into(),
+                "119.29.29.29".into(),
+                "223.5.5.5".into(),      // duplicate
+                "127.0.0.1:5353".into(), // loopback -> excluded
+                "198.18.0.5:53".into(),  // FakeIP -> excluded
+                "172.19.0.2:53".into(),  // private TUN IP -> excluded
+                "[2400:3200::1]:53".into(),
+            ];
+        })
+        .unwrap();
+
+        let ips = ctrl.collect_tun_bypass_ips().await;
+        assert_eq!(
+            ips,
+            vec![
+                "198.51.100.20".parse::<IpAddr>().unwrap(),
+                "203.0.113.10".parse::<IpAddr>().unwrap(),
+                "223.5.5.5".parse::<IpAddr>().unwrap(),
+                "119.29.29.29".parse::<IpAddr>().unwrap(),
+                "2400:3200::1".parse::<IpAddr>().unwrap(),
+            ]
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn test_start_with_tun_opts_propagates_outbound_ifindex_and_so_mark() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!(
+            "naive_ctrl_tunopts_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let ctrl = EngineController::new(dir.clone());
+        let script = dir.join("fake_naive_tunopts.sh");
+        std::fs::write(&script, "#!/bin/sh\nsleep 30\n").unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let mixed_port = allocate_ephemeral_port().unwrap();
+        let primary_socks_port = allocate_ephemeral_port().unwrap();
+
+        ctrl.update_config(|c| {
+            c.naive_bin_path = script.to_string_lossy().into_owned();
+            c.mixed_port = mixed_port;
+            c.primary_socks_port = primary_socks_port;
+            c.nodes = vec![crate::config::NodeConfig {
+                id: "n1".into(),
+                remark: "Test".into(),
+                protocol: "https".into(),
+                server: "203.0.113.42".into(),
+                port: 443,
+                username: String::new(),
+                password: String::new(),
+                padding: true,
+                uot_version: 2,
+                insecure_concurrency: 1,
+                extra_headers: String::new(),
+                host_resolver_ip: String::new(),
+                no_post_quantum: false,
+            }];
+            c.active_node_id = "n1".into();
+        })
+        .unwrap();
+
+        ctrl.start_with_tun_opts(None, 7, 0x100).await.unwrap();
+        {
+            let guard = ctrl.session.lock().unwrap();
+            let sess = guard.as_ref().expect("active session");
+            assert_eq!(sess.ctx.outbound_ifindex, 7);
+            assert_eq!(sess.ctx.so_mark, 0x100);
+            assert_eq!(sess.ctx.dns.outbound_ifindex, 7);
+            assert_eq!(
+                sess.server_ips,
+                vec!["203.0.113.42".parse::<IpAddr>().unwrap()]
+            );
+        }
+        ctrl.stop().await;
+
+        // Also confirm `start_with_tun` delegates cleanly to `(0, 0)`
+        ctrl.start_with_tun(None).await.unwrap();
+        {
+            let guard = ctrl.session.lock().unwrap();
+            let sess = guard.as_ref().expect("active session");
+            assert_eq!(sess.ctx.outbound_ifindex, 0);
+            assert_eq!(sess.ctx.so_mark, 0);
+            assert_eq!(sess.ctx.dns.outbound_ifindex, 0);
+        }
+        ctrl.stop().await;
 
         let _ = std::fs::remove_dir_all(&dir);
     }

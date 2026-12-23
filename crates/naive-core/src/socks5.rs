@@ -46,10 +46,126 @@ pub fn set_socket_mark(_socket: &Socket, _mark: u32) -> io::Result<()> {
     Ok(())
 }
 
-/// Dial a direct TCP connection with SO_MARK applied to prevent TUN/TProxy routing loops.
+/// Bind a direct outbound socket so it bypasses TUN/TProxy routing loops:
+/// - On Linux: applies `SO_MARK` when `so_mark != 0`.
+/// - On macOS: applies `IP_BOUND_IF` (25) / `IPV6_BOUND_IF` (125) when `outbound_ifindex != 0`.
+/// - On Windows: applies `IP_UNICAST_IF` (31, network byte order) / `IPV6_UNICAST_IF` (31, host
+///   byte order) via Winsock `setsockopt` when `outbound_ifindex != 0`.
+/// - On other OSes: no-op `Ok(())`.
+#[cfg(target_os = "linux")]
+pub fn bind_socket_outbound(
+    socket: &Socket,
+    _is_v6: bool,
+    so_mark: u32,
+    _outbound_ifindex: u32,
+) -> io::Result<()> {
+    set_socket_mark(socket, so_mark)
+}
+
+#[cfg(target_os = "macos")]
+pub fn bind_socket_outbound(
+    socket: &Socket,
+    is_v6: bool,
+    _so_mark: u32,
+    outbound_ifindex: u32,
+) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+
+    if outbound_ifindex == 0 {
+        return Ok(());
+    }
+    const IP_BOUND_IF: libc::c_int = 25;
+    const IPV6_BOUND_IF: libc::c_int = 125;
+
+    let (level, optname) = if is_v6 {
+        (libc::IPPROTO_IPV6, IPV6_BOUND_IF)
+    } else {
+        (libc::IPPROTO_IP, IP_BOUND_IF)
+    };
+    let idx: libc::c_uint = outbound_ifindex;
+    let ret = unsafe {
+        libc::setsockopt(
+            socket.as_raw_fd(),
+            level,
+            optname,
+            (&idx as *const libc::c_uint).cast::<libc::c_void>(),
+            std::mem::size_of::<libc::c_uint>() as libc::socklen_t,
+        )
+    };
+    if ret != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "windows")]
+pub fn bind_socket_outbound(
+    socket: &Socket,
+    is_v6: bool,
+    _so_mark: u32,
+    outbound_ifindex: u32,
+) -> io::Result<()> {
+    use std::os::windows::io::{AsRawSocket, RawSocket};
+
+    #[link(name = "ws2_32")]
+    extern "system" {
+        fn setsockopt(
+            s: RawSocket,
+            level: i32,
+            optname: i32,
+            optval: *const u8,
+            optlen: i32,
+        ) -> i32;
+        fn WSAGetLastError() -> i32;
+    }
+
+    if outbound_ifindex == 0 {
+        return Ok(());
+    }
+
+    const IPPROTO_IP: i32 = 0;
+    const IP_UNICAST_IF: i32 = 31;
+    const IPPROTO_IPV6: i32 = 41;
+    const IPV6_UNICAST_IF: i32 = 31;
+
+    // Winsock spec: IP_UNICAST_IF expects network byte order (big-endian u32),
+    // whereas IPV6_UNICAST_IF expects host byte order (native u32).
+    let (level, optname, val): (i32, i32, u32) = if is_v6 {
+        (IPPROTO_IPV6, IPV6_UNICAST_IF, outbound_ifindex)
+    } else {
+        (IPPROTO_IP, IP_UNICAST_IF, outbound_ifindex.to_be())
+    };
+    let ret = unsafe {
+        setsockopt(
+            socket.as_raw_socket(),
+            level,
+            optname,
+            (&val as *const u32).cast::<u8>(),
+            std::mem::size_of::<u32>() as i32,
+        )
+    };
+    if ret != 0 {
+        return Err(io::Error::from_raw_os_error(unsafe { WSAGetLastError() }));
+    }
+    Ok(())
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+pub fn bind_socket_outbound(
+    _socket: &Socket,
+    _is_v6: bool,
+    _so_mark: u32,
+    _outbound_ifindex: u32,
+) -> io::Result<()> {
+    Ok(())
+}
+
+/// Dial a direct TCP connection with anti-loop socket binding (`SO_MARK` on Linux,
+/// `IP_BOUND_IF`/`IPV6_BOUND_IF` on macOS) applied before connecting.
 pub async fn dial_direct_tcp(
     addr: SocketAddr,
     so_mark: u32,
+    outbound_ifindex: u32,
     timeout: Duration,
 ) -> io::Result<TcpStream> {
     let domain = match addr {
@@ -59,7 +175,13 @@ pub async fn dial_direct_tcp(
     let sock = Socket::new(domain, Type::STREAM, Some(Protocol::TCP))?;
     sock.set_nonblocking(true)?;
     let _ = sock.set_nodelay(true);
-    set_socket_mark(&sock, so_mark)?;
+    // Do not pin loopback connections to a physical NIC (en0) on macOS, or connect(127.0.0.1) fails.
+    let eff_ifindex = if addr.ip().is_loopback() {
+        0
+    } else {
+        outbound_ifindex
+    };
+    bind_socket_outbound(&sock, addr.is_ipv6(), so_mark, eff_ifindex)?;
 
     match sock.connect(&addr.into()) {
         Ok(()) => {}
@@ -122,6 +244,7 @@ fn interleave_addrs(addrs: &[SocketAddr]) -> Vec<SocketAddr> {
 pub async fn dial_direct_happy_eyeballs(
     addrs: &[SocketAddr],
     so_mark: u32,
+    outbound_ifindex: u32,
     timeout: Duration,
 ) -> io::Result<TcpStream> {
     let ordered = interleave_addrs(addrs);
@@ -132,7 +255,7 @@ pub async fn dial_direct_happy_eyeballs(
                 "no target addresses to dial",
             ))
         }
-        1 => return dial_direct_tcp(ordered[0], so_mark, timeout).await,
+        1 => return dial_direct_tcp(ordered[0], so_mark, outbound_ifindex, timeout).await,
         _ => {}
     }
 
@@ -150,7 +273,7 @@ pub async fn dial_direct_happy_eyeballs(
                 "direct TCP connect timeout",
             ));
         }
-        dial_direct_tcp(first_addr, so_mark, rem).await
+        dial_direct_tcp(first_addr, so_mark, outbound_ifindex, rem).await
     });
     let mut next_start = tokio::time::Instant::now() + HAPPY_EYEBALLS_DELAY;
 
@@ -174,7 +297,7 @@ pub async fn dial_direct_happy_eyeballs(
                         "direct TCP connect timeout",
                     ));
                 }
-                dial_direct_tcp(addr, so_mark, rem).await
+                dial_direct_tcp(addr, so_mark, outbound_ifindex, rem).await
             });
             next_start = tokio::time::Instant::now() + HAPPY_EYEBALLS_DELAY;
             continue;
@@ -252,8 +375,13 @@ fn is_in_progress(e: &io::Error) -> bool {
     e.kind() == io::ErrorKind::WouldBlock
 }
 
-/// Create a direct outbound UDP socket with SO_MARK applied to bypass TUN/TProxy rules.
-pub fn bind_direct_udp(is_v6: bool, so_mark: u32) -> io::Result<UdpSocket> {
+/// Create a direct outbound UDP socket with anti-loop socket binding (`SO_MARK` on Linux,
+/// `IP_BOUND_IF`/`IPV6_BOUND_IF` on macOS) applied before binding.
+pub fn bind_direct_udp(
+    is_v6: bool,
+    so_mark: u32,
+    outbound_ifindex: u32,
+) -> io::Result<UdpSocket> {
     let (domain, bind_addr) = if is_v6 {
         (Domain::IPV6, SocketAddr::new(IpAddr::V6(Ipv6Addr::UNSPECIFIED), 0))
     } else {
@@ -261,7 +389,7 @@ pub fn bind_direct_udp(is_v6: bool, so_mark: u32) -> io::Result<UdpSocket> {
     };
     let sock = Socket::new(domain, Type::DGRAM, Some(Protocol::UDP))?;
     sock.set_nonblocking(true)?;
-    set_socket_mark(&sock, so_mark)?;
+    bind_socket_outbound(&sock, is_v6, so_mark, outbound_ifindex)?;
     sock.bind(&bind_addr.into())?;
     let std_udp: std::net::UdpSocket = sock.into();
     UdpSocket::from_std(std_udp)
@@ -423,6 +551,7 @@ mod tests {
         let mut stream = dial_direct_happy_eyeballs(
             &[blackhole, local_addr],
             0,
+            0,
             Duration::from_secs(3),
         )
         .await
@@ -439,5 +568,67 @@ mod tests {
         stream.read_exact(&mut buf).await.unwrap();
         assert_eq!(&buf, b"ok");
         accept_task.await.unwrap();
+    }
+
+    #[test]
+    fn bind_socket_outbound_zero_is_noop_for_v4_and_v6() {
+        let s4 = Socket::new(Domain::IPV4, Type::STREAM, Some(Protocol::TCP)).unwrap();
+        bind_socket_outbound(&s4, false, 0, 0).expect("IPv4 zero bind should be no-op");
+
+        let u4 = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP)).unwrap();
+        bind_socket_outbound(&u4, false, 0, 0).expect("IPv4 UDP zero bind should be no-op");
+
+        if let Ok(s6) = Socket::new(Domain::IPV6, Type::STREAM, Some(Protocol::TCP)) {
+            bind_socket_outbound(&s6, true, 0, 0).expect("IPv6 zero bind should be no-op");
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn bind_socket_outbound_macos_binds_lo0_for_v4_and_v6() {
+        use std::ffi::CString;
+        use std::os::fd::AsRawFd;
+
+        let lo0_name = CString::new("lo0").unwrap();
+        let lo0_idx = unsafe { libc::if_nametoindex(lo0_name.as_ptr()) };
+        assert_ne!(lo0_idx, 0, "macOS lo0 interface index must be non-zero");
+
+        // Verify IPv4 TCP socket gets IP_BOUND_IF == lo0_idx
+        let s4 = Socket::new(Domain::IPV4, Type::STREAM, Some(Protocol::TCP)).unwrap();
+        bind_socket_outbound(&s4, false, 0, lo0_idx).expect("IP_BOUND_IF on lo0 should succeed");
+        let mut got_v4: libc::c_uint = 0;
+        let mut len_v4 = std::mem::size_of::<libc::c_uint>() as libc::socklen_t;
+        let rc4 = unsafe {
+            libc::getsockopt(
+                s4.as_raw_fd(),
+                libc::IPPROTO_IP,
+                25, // IP_BOUND_IF
+                (&mut got_v4 as *mut libc::c_uint).cast::<libc::c_void>(),
+                &mut len_v4,
+            )
+        };
+        assert_eq!(rc4, 0, "getsockopt(IP_BOUND_IF) failed");
+        assert_eq!(got_v4, lo0_idx);
+
+        // Verify IPv6 TCP socket gets IPV6_BOUND_IF == lo0_idx
+        let s6 = Socket::new(Domain::IPV6, Type::STREAM, Some(Protocol::TCP)).unwrap();
+        bind_socket_outbound(&s6, true, 0, lo0_idx).expect("IPV6_BOUND_IF on lo0 should succeed");
+        let mut got_v6: libc::c_uint = 0;
+        let mut len_v6 = std::mem::size_of::<libc::c_uint>() as libc::socklen_t;
+        let rc6 = unsafe {
+            libc::getsockopt(
+                s6.as_raw_fd(),
+                libc::IPPROTO_IPV6,
+                125, // IPV6_BOUND_IF
+                (&mut got_v6 as *mut libc::c_uint).cast::<libc::c_void>(),
+                &mut len_v6,
+            )
+        };
+        assert_eq!(rc6, 0, "getsockopt(IPV6_BOUND_IF) failed");
+        assert_eq!(got_v6, lo0_idx);
+
+        // Verify bind_direct_udp with lo0_idx succeeds for both IPv4 and IPv6
+        let _udp4 = bind_direct_udp(false, 0, lo0_idx).expect("bind_direct_udp IPv4 lo0");
+        let _udp6 = bind_direct_udp(true, 0, lo0_idx).expect("bind_direct_udp IPv6 lo0");
     }
 }

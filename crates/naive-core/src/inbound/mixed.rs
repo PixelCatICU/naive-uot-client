@@ -450,6 +450,7 @@ mod tests {
             stats: Arc::new(TrafficStats::default()),
             logs,
             so_mark: 0,
+            outbound_ifindex: 0,
         })
     }
 

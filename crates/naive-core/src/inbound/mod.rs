@@ -233,6 +233,7 @@ pub struct RouterContext {
     pub stats: Arc<TrafficStats>,
     pub logs: LogStore,
     pub so_mark: u32,
+    pub outbound_ifindex: u32,
 }
 
 pub async fn relay_tcp<S>(
@@ -325,18 +326,29 @@ where
                         cached
                     } else {
                         let mut resolved = Vec::new();
-                        if let Ok(addrs) = tokio::net::lookup_host((dom.as_str(), dst_port)).await {
-                            for sa in addrs {
-                                let ip = sa.ip();
-                                if !ctx.dns.is_fakeip_range(ip) && !resolved.contains(&ip) {
-                                    resolved.push(ip);
-                                }
-                            }
-                        }
-                        if resolved.is_empty() {
+                        if ctx.outbound_ifindex != 0 {
+                            // Anti-loop in macOS TUN mode: system DNS points to 172.19.0.2, so
+                            // resolve via SplitDnsService::resolve_direct_ip (bound to physical
+                            // outbound_ifindex via IP_BOUND_IF) instead of OS lookup_host / mDNSResponder!
                             if let Some(ip) = ctx.dns.resolve_direct_ip(dom, false).await {
                                 if !ctx.dns.is_fakeip_range(ip) {
                                     resolved.push(ip);
+                                }
+                            }
+                        } else {
+                            if let Ok(addrs) = tokio::net::lookup_host((dom.as_str(), dst_port)).await {
+                                for sa in addrs {
+                                    let ip = sa.ip();
+                                    if !ctx.dns.is_fakeip_range(ip) && !resolved.contains(&ip) {
+                                        resolved.push(ip);
+                                    }
+                                }
+                            }
+                            if resolved.is_empty() {
+                                if let Some(ip) = ctx.dns.resolve_direct_ip(dom, false).await {
+                                    if !ctx.dns.is_fakeip_range(ip) {
+                                        resolved.push(ip);
+                                    }
                                 }
                             }
                         }
@@ -353,9 +365,13 @@ where
                         .collect()
                 }
             };
-            let mut remote =
-                dial_direct_happy_eyeballs(&connect_addrs, ctx.so_mark, Duration::from_secs(8))
-                    .await?;
+            let mut remote = dial_direct_happy_eyeballs(
+                &connect_addrs,
+                ctx.so_mark,
+                ctx.outbound_ifindex,
+                Duration::from_secs(8),
+            )
+            .await?;
             if !first_buf.is_empty() {
                 remote.write_all(&first_buf).await?;
                 ctx.stats.tx_bytes.fetch_add(first_buf.len() as u64, Ordering::Relaxed);
@@ -790,7 +806,7 @@ async fn run_direct_udp(
     last_active_ms: Arc<AtomicU64>,
     start_time: Instant,
 ) {
-    let Ok(sock) = bind_direct_udp(is_v6, ctx.so_mark) else {
+    let Ok(sock) = bind_direct_udp(is_v6, ctx.so_mark, ctx.outbound_ifindex) else {
         return;
     };
     let sock = Arc::new(sock);
@@ -880,6 +896,7 @@ mod tests {
             stats: Arc::new(TrafficStats::default()),
             logs,
             so_mark: 0,
+            outbound_ifindex: 0,
         })
     }
 
@@ -1036,5 +1053,104 @@ mod tests {
         cache.clear();
         assert!(cache.is_empty());
         assert_eq!(cache.get("example.com"), None);
+    }
+
+    #[tokio::test]
+    async fn relay_tcp_direct_uses_bound_split_dns_and_caches_when_outbound_ifindex_nonzero() {
+        use crate::dns::wire::{build_ip_response, parse_question};
+        use tokio::net::UdpSocket;
+
+        // 1. Mock local CN UDP DNS server resolving a synthetic domain to 127.0.0.1
+        let mock_dns = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let mock_dns_addr = mock_dns.local_addr().unwrap();
+        let dns_task = tokio::spawn(async move {
+            let mut buf = [0u8; 512];
+            if let Ok((n, peer)) = mock_dns.recv_from(&mut buf).await {
+                if let Some(q) = parse_question(&buf[..n]) {
+                    let resp = build_ip_response(
+                        &buf[..n],
+                        &q,
+                        IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
+                        60,
+                    );
+                    let _ = mock_dns.send_to(&resp, peer).await;
+                }
+            }
+        });
+
+        // 2. Local direct TCP echo server
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let echo_task = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4];
+            sock.read_exact(&mut buf).await.unwrap();
+            assert_eq!(&buf, b"ping");
+            sock.write_all(b"pong").await.unwrap();
+        });
+
+        // 3. RouterContext with outbound_ifindex != 0 (simulates macOS TUN mode)
+        let mut cfg = AppConfig {
+            routing_mode: RoutingMode::Direct,
+            ..Default::default()
+        };
+        cfg.dns.cn_servers = vec![mock_dns_addr.to_string()];
+        let empty_dir = std::env::temp_dir().join(format!(
+            "naive_inbound_antiloop_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let rules = Arc::new(RwLock::new(RuleEngine::build(&cfg, &empty_dir, &[])));
+        let logs = LogStore::new(32);
+        let upstream = UpstreamManager::new("127.0.0.1:1".to_string(), None, false, logs.clone());
+        let up_dns = upstream.clone();
+        let dns = SplitDnsService::new_with_outbound(
+            cfg.dns.clone(),
+            0,
+            42,
+            rules.clone(),
+            Arc::new(move || up_dns.active_socks()),
+        );
+        let ctx = Arc::new(RouterContext {
+            cfg,
+            rules,
+            dns,
+            direct_dns_cache: DirectDnsCache::new(),
+            upstream,
+            stats: Arc::new(TrafficStats::default()),
+            logs,
+            so_mark: 0,
+            outbound_ifindex: 42,
+        });
+
+        let (mut app_side, relay_side) = tokio::io::duplex(4096);
+        let relay_ctx = ctx.clone();
+        let relay_task = tokio::spawn(async move {
+            relay_tcp(
+                relay_ctx,
+                TargetAddr::Domain("direct-antiloop.test.invalid".to_string(), port),
+                relay_side,
+                b"ping".to_vec(),
+            )
+            .await
+        });
+
+        let mut reply = [0u8; 4];
+        app_side.read_exact(&mut reply).await.unwrap();
+        assert_eq!(&reply, b"pong");
+        drop(app_side);
+
+        relay_task.await.unwrap().unwrap();
+        echo_task.await.unwrap();
+        dns_task.await.unwrap();
+
+        // DirectDnsCache must have cached the resolved IP cleanly
+        assert_eq!(
+            ctx.direct_dns_cache.get("direct-antiloop.test.invalid"),
+            Some(vec![IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)])
+        );
     }
 }

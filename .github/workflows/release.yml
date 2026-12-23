@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Release version tag (e.g. v1.0.10)'
+        description: 'Release version tag (e.g. v1.1.0)'
         required: false
-        default: 'v1.0.10'
+        default: 'v1.1.0'
 
 permissions:
   contents: write
@@ -111,7 +111,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Build Windows release binary
         run: cargo build --release -p naive-desktop --target x86_64-pc-windows-msvc
-      - name: Bundle naive.exe & create portable zip
+      - name: Bundle naive.exe, wintun.dll & create portable zip
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
@@ -126,6 +126,11 @@ jobs:
           $naiveExe = Get-ChildItem -Path naive_ext -Recurse -Filter "naive.exe" | Select-Object -First 1
           if (-not $naiveExe) { throw "naive.exe not found in archive" }
           Copy-Item $naiveExe.FullName stage/naive.exe
+          curl.exe --retry 3 --retry-delay 5 -fsSL "https://www.wintun.net/builds/wintun-0.14.1.zip" -o wintun.zip
+          Expand-Archive -Path wintun.zip -DestinationPath wintun_ext -Force
+          $wintunDll = "wintun_ext/wintun/bin/amd64/wintun.dll"
+          if (-not (Test-Path $wintunDll)) { throw "wintun.dll not found in archive" }
+          Copy-Item $wintunDll stage/wintun.dll
           Compress-Archive -Path stage/* -DestinationPath "dist/naive-uot-client-$ver-windows-x64.zip" -Force
       - uses: actions/upload-artifact@v4
         with:

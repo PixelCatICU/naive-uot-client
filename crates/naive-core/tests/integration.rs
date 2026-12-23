@@ -391,6 +391,7 @@ async fn test_tun_stack_udp_dns_interception_and_ipv6_packet_builder() {
         stats: Arc::new(TrafficStats::default()),
         logs,
         so_mark: 0,
+        outbound_ifindex: 0,
     });
 
     let (in_tx, in_rx) = mpsc::channel(32);
@@ -613,6 +614,7 @@ async fn test_tun_stack_smoltcp_anyip_tcp_handshake_and_echo_v4_and_v6() {
         stats: Arc::new(TrafficStats::default()),
         logs,
         so_mark: 0,
+        outbound_ifindex: 0,
     });
 
     let (in_tx, in_rx) = mpsc::channel(64);
@@ -901,6 +903,7 @@ async fn test_mixed_inbound_http_socks5_and_fakeip_anti_ssrf() {
         stats: Arc::new(TrafficStats::default()),
         logs,
         so_mark: 0,
+        outbound_ifindex: 0,
     });
 
     let mixed_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

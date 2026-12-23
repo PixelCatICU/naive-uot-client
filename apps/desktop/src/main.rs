@@ -11,13 +11,14 @@ use naive_ui::{build_main_window, sync_live_ui, sync_static_ui, MainWindow, Plat
 use slint::{CloseRequestResponse, ComponentHandle};
 use std::cell::{Cell, RefCell};
 use std::future::Future;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tray::TrayHandles;
 use tray_icon::menu::MenuEvent;
-use tun_desktop::{open_desktop_tun, DesktopTunGuard};
+use tun_desktop::{open_desktop_tun, DesktopTunGuard, DesktopTunOpen};
 
 type GuiSlot = Rc<RefCell<Option<(MainWindow, slint::Timer)>>>;
 
@@ -398,6 +399,7 @@ fn handle_tray_menu_event(ev: MenuEvent) {
 
 struct DesktopBridge {
     rt: Arc<tokio::runtime::Runtime>,
+    data_dir: PathBuf,
     tun_guard: Mutex<Option<DesktopTunGuard>>,
     sysproxy_active: AtomicBool,
 }
@@ -424,15 +426,35 @@ impl PlatformBridge for DesktopBridge {
 
         let cfg = ctrl.config();
         let mut tun_channels = None;
+        let mut outbound_ifindex = 0u32;
+        let mut so_mark = 0u32;
         if cfg.proxy_mode == ProxyMode::Tun {
-            let (rx, tx, guard) = open_desktop_tun(cfg.tun_mtu)?.split();
-            tun_channels = Some((rx, tx));
-            *self.tun_guard.lock().unwrap() = Some(guard);
+            let bypass_ips = self.run_blocking(ctrl.collect_tun_bypass_ips());
+            match open_desktop_tun(cfg.tun_mtu, &bypass_ips, &self.data_dir)? {
+                DesktopTunOpen::Opened(handle) => {
+                    let (rx, tx, guard, ifindex, mark) = handle.split();
+                    tun_channels = Some((rx, tx));
+                    outbound_ifindex = ifindex;
+                    so_mark = mark;
+                    *self.tun_guard.lock().unwrap() = Some(guard);
+                }
+                #[cfg(target_os = "windows")]
+                DesktopTunOpen::ElevatedRelaunched => {
+                    let _ = slint::invoke_from_event_loop(|| {
+                        let _ = slint::quit_event_loop();
+                    });
+                    return Ok(());
+                }
+            }
         }
 
-        let res = self.run_blocking(ctrl.start_with_tun(tun_channels));
+        let res = self.run_blocking(ctrl.start_with_tun_opts(
+            tun_channels,
+            outbound_ifindex,
+            so_mark,
+        ));
         if res.is_err() {
-            // Roll back TUN interface/threads if engine failed to start
+            // Roll back TUN interface/threads & helper routes/DNS if engine failed to start
             if let Some(guard) = self.tun_guard.lock().unwrap().take() {
                 guard.stop_and_join();
             }
@@ -533,7 +555,43 @@ fn spawn_signal_cleanup(
     });
 }
 
+fn parse_desktop_cli_flags(args: &[String]) -> (Option<PathBuf>, bool) {
+    let mut data_dir = None;
+    let mut auto_start = false;
+    let mut i = 1;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--data-dir" => {
+                if let Some(val) = args.get(i + 1) {
+                    if !val.is_empty() && !val.contains('\0') {
+                        data_dir = Some(PathBuf::from(val));
+                    }
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            "--auto-start" => {
+                auto_start = true;
+                i += 1;
+            }
+            _ => i += 1,
+        }
+    }
+    (data_dir, auto_start)
+}
+
 fn main() {
+    // Early CLI dispatch for privileged TUN helper BEFORE Tokio / Slint / AppKit / Tray init,
+    // keeping the elevated helper ultra-tiny (~2 MB RSS) with zero GUI initialization.
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some("--tun-helper") {
+        let code = tun_desktop::run_tun_helper_cli(&args);
+        std::process::exit(code);
+    }
+
+    let (cli_data_dir, auto_start) = parse_desktop_cli_flags(&args);
+
     let worker_threads = std::thread::available_parallelism()
         .map(|n| n.get().clamp(2, 4))
         .unwrap_or(4);
@@ -545,10 +603,11 @@ fn main() {
             .expect("build Tokio runtime"),
     );
 
-    let data_dir = default_data_dir();
-    let ctrl = EngineController::new(data_dir);
+    let data_dir = cli_data_dir.unwrap_or_else(default_data_dir);
+    let ctrl = EngineController::new(data_dir.clone());
     let bridge = Arc::new(DesktopBridge {
         rt: rt.clone(),
+        data_dir,
         tun_guard: Mutex::new(None),
         sysproxy_active: AtomicBool::new(false),
     });
@@ -604,6 +663,32 @@ fn main() {
         );
     }
 
+    if auto_start {
+        let c = ctrl.clone();
+        let b = bridge.clone();
+        rt.spawn_blocking(move || {
+            let msg = match b.start_proxy(c.clone()) {
+                Ok(()) => "代理服务已启动！".to_string(),
+                Err(e) => format!("自动启动代理失败：{e}"),
+            };
+            let _ = slint::invoke_from_event_loop(move || {
+                MAIN_GUI_SLOT.with(|cell| {
+                    if let Some(slot) = cell.borrow().as_ref() {
+                        if let Some((ref win, _)) = *slot.borrow() {
+                            win.set_toast_message(msg.into());
+                            sync_live_ui(win, &c);
+                        }
+                    }
+                });
+                MAIN_TRAY_CTX.with(|cell| {
+                    if let Some(tctx) = cell.borrow().as_ref() {
+                        sync_tray_snapshot(&tctx.tray, &tctx.ctrl);
+                    }
+                });
+            });
+        });
+    }
+
     let _ = slint::run_event_loop_until_quit();
     tray_timer.stop();
     MAIN_TRAY_CTX.with(|cell| {
@@ -617,4 +702,25 @@ fn main() {
         *cell.borrow_mut() = None;
     });
     bridge.stop_proxy(ctrl);
+}
+
+#[cfg(test)]
+mod cli_tests {
+    use super::*;
+
+    #[test]
+    fn parse_desktop_cli_flags_parses_data_dir_and_auto_start() {
+        let (dir, auto) = parse_desktop_cli_flags(&[
+            "naive-uot-client".into(),
+            "--data-dir".into(),
+            "/tmp/custom-data".into(),
+            "--auto-start".into(),
+        ]);
+        assert_eq!(dir, Some(PathBuf::from("/tmp/custom-data")));
+        assert!(auto);
+
+        let (dir2, auto2) = parse_desktop_cli_flags(&["naive-uot-client".into()]);
+        assert_eq!(dir2, None);
+        assert!(!auto2);
+    }
 }

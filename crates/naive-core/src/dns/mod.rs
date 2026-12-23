@@ -25,6 +25,7 @@ struct CachedReply {
 pub struct SplitDnsService {
     cfg: DnsConfig,
     so_mark: u32,
+    pub outbound_ifindex: u32,
     rules: Arc<RwLock<RuleEngine>>,
     upstream_socks: Arc<dyn Fn() -> String + Send + Sync>,
     pub fakeip: Arc<FakeIpPool>,
@@ -41,11 +42,22 @@ impl SplitDnsService {
         rules: Arc<RwLock<RuleEngine>>,
         upstream_socks: Arc<dyn Fn() -> String + Send + Sync>,
     ) -> Arc<Self> {
+        Self::new_with_outbound(cfg, so_mark, 0, rules, upstream_socks)
+    }
+
+    pub fn new_with_outbound(
+        cfg: DnsConfig,
+        so_mark: u32,
+        outbound_ifindex: u32,
+        rules: Arc<RwLock<RuleEngine>>,
+        upstream_socks: Arc<dyn Fn() -> String + Send + Sync>,
+    ) -> Arc<Self> {
         let fakeip = Arc::new(FakeIpPool::new(&cfg.fakeip_v4, &cfg.fakeip_v6));
         let realip_cache = Arc::new(RealIpCache::new(cfg.cache_size, Duration::from_secs(600)));
         Arc::new(Self {
             cfg,
             so_mark,
+            outbound_ifindex,
             rules,
             upstream_socks,
             fakeip,
@@ -239,7 +251,13 @@ impl SplitDnsService {
             let Ok(addr) = normalize_dns_addr(srv) else {
                 continue;
             };
-            let sock = match bind_direct_udp(addr.is_ipv6(), self.so_mark) {
+            // Do not bind loopback DNS servers to a physical NIC (en0) on macOS.
+            let eff_ifindex = if addr.ip().is_loopback() {
+                0
+            } else {
+                self.outbound_ifindex
+            };
+            let sock = match bind_direct_udp(addr.is_ipv6(), self.so_mark, eff_ifindex) {
                 Ok(s) => s,
                 Err(e) => {
                     last_err = e;

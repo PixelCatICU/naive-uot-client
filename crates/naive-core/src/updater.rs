@@ -780,6 +780,8 @@ pub struct StagedAppUpdate {
     pub target_path: PathBuf,
     pub sibling_naive_src: Option<PathBuf>,
     pub sibling_naive_dst: Option<PathBuf>,
+    pub sibling_wintun_src: Option<PathBuf>,
+    pub sibling_wintun_dst: Option<PathBuf>,
 }
 
 #[cfg(not(target_os = "android"))]
@@ -972,7 +974,7 @@ pub async fn download_and_stage_desktop_app_update(
     extract_archive(&archive_path, &extract_dir, format)?;
 
     #[cfg(target_os = "macos")]
-    let (source_path, sibling_naive_src, sibling_naive_dst) = {
+    let (source_path, sibling_naive_src, sibling_naive_dst, sibling_wintun_src, sibling_wintun_dst) = {
         use std::os::unix::fs::PermissionsExt;
         let app_dir = extract_dir.join("NaiveProxy-UoT.app");
         let app_dir = if app_dir.is_dir() {
@@ -1006,11 +1008,11 @@ pub async fn download_and_stage_desktop_app_update(
             .arg(&app_dir)
             .status();
 
-        (app_dir, None, None)
+        (app_dir, None, None, None, None)
     };
 
     #[cfg(not(target_os = "macos"))]
-    let (source_path, sibling_naive_src, sibling_naive_dst) = {
+    let (source_path, sibling_naive_src, sibling_naive_dst, sibling_wintun_src, sibling_wintun_dst) = {
         let app_bin_name = if cfg!(windows) {
             "naive-uot-client.exe"
         } else {
@@ -1050,7 +1052,22 @@ pub async fn download_and_stage_desktop_app_update(
             None
         };
 
-        (app_bin, sibling_src, sibling_dst)
+        let (wintun_src, wintun_dst) = if cfg!(windows) {
+            if let Some(ws) = find_file_recursive(&extract_dir, "wintun.dll") {
+                let wmeta =
+                    fs::metadata(&ws).map_err(|e| format!("检查 wintun.dll 失败: {e}"))?;
+                if !wmeta.is_file() || wmeta.len() == 0 {
+                    return Err("更新包内的 wintun.dll 无效或为空".to_string());
+                }
+                (Some(ws), Some(parent_dir.join("wintun.dll")))
+            } else {
+                (None, None)
+            }
+        } else {
+            (None, None)
+        };
+
+        (app_bin, sibling_src, sibling_dst, wintun_src, wintun_dst)
     };
 
     logs.push(
@@ -1067,6 +1084,8 @@ pub async fn download_and_stage_desktop_app_update(
         target_path,
         sibling_naive_src,
         sibling_naive_dst,
+        sibling_wintun_src,
+        sibling_wintun_dst,
     }))
 }
 
@@ -1172,9 +1191,10 @@ if [ "$relaunch" = "1" ]; then
 fi
 "#;
 
-/// Static PowerShell script for Windows `.exe` (+ optional sibling `naive.exe`) swap & relaunch.
-/// All dynamic values are passed strictly via `$env:UPD_*` environment variables, never interpolated.
-#[cfg(target_os = "windows")]
+/// Static PowerShell script for Windows `.exe` (+ optional sibling `naive.exe` & `wintun.dll`)
+/// swap & relaunch. All dynamic values are passed strictly via `$env:UPD_*` environment variables,
+/// never interpolated.
+#[cfg(any(target_os = "windows", test))]
 const WINDOWS_SWAP_SCRIPT: &str = r#"$ErrorActionPreference = 'Stop'
 $pidVal = 0
 if ($env:UPD_PID) { [int]::TryParse($env:UPD_PID, [ref]$pidVal) | Out-Null }
@@ -1225,6 +1245,26 @@ if ($nsrc -and $ndst -and (Test-Path -LiteralPath $nsrc)) {
   } catch {
     if ($hadNaive -and (Test-Path -LiteralPath $nbak) -and (-not (Test-Path -LiteralPath $ndst))) {
       Move-Item -LiteralPath $nbak -Destination $ndst -Force -ErrorAction SilentlyContinue
+    }
+  }
+}
+$wsrc = $env:UPD_WINTUN_SRC
+$wdst = $env:UPD_WINTUN_DST
+if ($wsrc -and $wdst -and (Test-Path -LiteralPath $wsrc)) {
+  $wbak = "$wdst.bak.$PID"
+  $hadWintun = Test-Path -LiteralPath $wdst
+  try {
+    if (Test-Path -LiteralPath $wbak) { Remove-Item -LiteralPath $wbak -Force -ErrorAction SilentlyContinue }
+    if ($hadWintun) {
+      Move-Item -LiteralPath $wdst -Destination $wbak -Force
+    }
+    Move-Item -LiteralPath $wsrc -Destination $wdst -Force
+    if ($hadWintun -and (Test-Path -LiteralPath $wbak)) {
+      Remove-Item -LiteralPath $wbak -Force -ErrorAction SilentlyContinue
+    }
+  } catch {
+    if ($hadWintun -and (Test-Path -LiteralPath $wbak) -and (-not (Test-Path -LiteralPath $wdst))) {
+      Move-Item -LiteralPath $wbak -Destination $wdst -Force -ErrorAction SilentlyContinue
     }
   }
 }
@@ -1305,6 +1345,14 @@ pub fn spawn_self_update_and_relaunch(staged: &StagedAppUpdate) -> Result<(), St
             .sibling_naive_dst
             .as_deref()
             .unwrap_or(Path::new(""));
+        let wintun_src = staged
+            .sibling_wintun_src
+            .as_deref()
+            .unwrap_or(Path::new(""));
+        let wintun_dst = staged
+            .sibling_wintun_dst
+            .as_deref()
+            .unwrap_or(Path::new(""));
         Command::new("powershell.exe")
             .creation_flags(CREATE_NO_WINDOW)
             .args([
@@ -1321,6 +1369,8 @@ pub fn spawn_self_update_and_relaunch(staged: &StagedAppUpdate) -> Result<(), St
             .env("UPD_TMP", &staged.staged_dir)
             .env("UPD_NAIVE_SRC", naive_src)
             .env("UPD_NAIVE_DST", naive_dst)
+            .env("UPD_WINTUN_SRC", wintun_src)
+            .env("UPD_WINTUN_DST", wintun_dst)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -2080,5 +2130,13 @@ mod tests {
         assert!(!linux_tmp_fail.exists());
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn windows_swap_script_swaps_wintun_dll_via_env_vars_with_rollback() {
+        assert!(WINDOWS_SWAP_SCRIPT.contains("$wsrc = $env:UPD_WINTUN_SRC"));
+        assert!(WINDOWS_SWAP_SCRIPT.contains("$wdst = $env:UPD_WINTUN_DST"));
+        assert!(WINDOWS_SWAP_SCRIPT.contains("Move-Item -LiteralPath $wsrc -Destination $wdst -Force"));
+        assert!(WINDOWS_SWAP_SCRIPT.contains("Move-Item -LiteralPath $wbak -Destination $wdst -Force"));
     }
 }
