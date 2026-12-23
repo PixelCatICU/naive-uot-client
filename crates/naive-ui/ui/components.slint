@@ -1,0 +1,663 @@
+import { IconPaths, StudioTheme } from "./theme.slint";
+
+// ================= CRISP SF-STYLE MONOCHROME STROKE ICONS =================
+
+export component IconHome inherits Rectangle {
+    in property <color> tint: StudioTheme.text-secondary;
+    width: 15px;
+    height: 15px;
+    background: transparent;
+
+    Path {
+        width: parent.width;
+        height: parent.height;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        fill: transparent;
+        stroke: root.tint;
+        stroke-width: 1.85px;
+        commands: IconPaths.home;
+    }
+}
+
+export component IconSliders inherits Rectangle {
+    in property <color> tint: StudioTheme.text-secondary;
+    width: 15px;
+    height: 15px;
+    background: transparent;
+
+    Path {
+        width: parent.width;
+        height: parent.height;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        fill: transparent;
+        stroke: root.tint;
+        stroke-width: 1.85px;
+        commands: IconPaths.sliders;
+    }
+}
+
+export component IconPulse inherits Rectangle {
+    in property <color> tint: StudioTheme.text-secondary;
+    width: 15px;
+    height: 15px;
+    background: transparent;
+
+    Path {
+        width: parent.width;
+        height: parent.height;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        fill: transparent;
+        stroke: root.tint;
+        stroke-width: 1.85px;
+        commands: IconPaths.pulse;
+    }
+}
+
+export component IconGear inherits Rectangle {
+    in property <color> tint: StudioTheme.text-secondary;
+    width: 15px;
+    height: 15px;
+    background: transparent;
+
+    Path {
+        width: parent.width;
+        height: parent.height;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        fill: transparent;
+        stroke: root.tint;
+        stroke-width: 1.75px;
+        commands: IconPaths.gear;
+    }
+
+    Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: 5px;
+        height: 5px;
+        border-radius: 2.5px;
+        border-width: 1.5px;
+        border-color: root.tint;
+        background: transparent;
+    }
+}
+
+export component IconScan inherits Rectangle {
+    in property <color> tint: StudioTheme.accent;
+    width: 17px;
+    height: 17px;
+    background: transparent;
+
+    Path {
+        width: parent.width;
+        height: parent.height;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        fill: transparent;
+        stroke: root.tint;
+        stroke-width: 1.9px;
+        commands: IconPaths.scan;
+    }
+}
+
+export component IconPlus inherits Rectangle {
+    in property <color> tint: StudioTheme.accent;
+    width: 17px;
+    height: 17px;
+    background: transparent;
+
+    Path {
+        width: parent.width;
+        height: parent.height;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        fill: transparent;
+        stroke: root.tint;
+        stroke-width: 2.1px;
+        commands: IconPaths.plus;
+    }
+}
+
+export component IconChevron inherits Rectangle {
+    in property <color> tint: StudioTheme.text-tertiary;
+    in property <bool> expanded: false;
+    width: 12px;
+    height: 12px;
+    background: transparent;
+
+    if !root.expanded: Path {
+        width: parent.width;
+        height: parent.height;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        fill: transparent;
+        stroke: root.tint;
+        stroke-width: 2.2px;
+        commands: IconPaths.chevron-right;
+    }
+    if root.expanded: Path {
+        width: parent.width;
+        height: parent.height;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        fill: transparent;
+        stroke: root.tint;
+        stroke-width: 2.2px;
+        commands: IconPaths.chevron-down;
+    }
+}
+
+export component IconBolt inherits Rectangle {
+    in property <color> tint: StudioTheme.accent;
+    width: 13px;
+    height: 13px;
+    background: transparent;
+
+    Path {
+        width: parent.width;
+        height: parent.height;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        fill: transparent;
+        stroke: root.tint;
+        stroke-width: 2.0px;
+        commands: IconPaths.bolt;
+    }
+}
+
+export component IconGlobe inherits Rectangle {
+    in property <color> tint: StudioTheme.accent;
+    width: 15px;
+    height: 15px;
+    background: transparent;
+
+    Path {
+        width: parent.width;
+        height: parent.height;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        fill: transparent;
+        stroke: root.tint;
+        stroke-width: 1.75px;
+        commands: IconPaths.globe;
+    }
+}
+
+export component IconClose inherits Rectangle {
+    in property <color> tint: StudioTheme.text-secondary;
+    width: 13px;
+    height: 13px;
+    background: transparent;
+
+    Path {
+        width: parent.width;
+        height: parent.height;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        fill: transparent;
+        stroke: root.tint;
+        stroke-width: 2.1px;
+        commands: IconPaths.close;
+    }
+}
+
+export component IconInfoCircle inherits Rectangle {
+    in property <bool> active: false;
+    callback clicked;
+
+    width: 26px;
+    height: 26px;
+    border-radius: 13px;
+    background: ta.has-hover ? StudioTheme.accent-soft : transparent;
+
+    ta := TouchArea {
+        clicked => { root.clicked(); }
+    }
+
+    Rectangle {
+        x: 4px;
+        y: 4px;
+        width: 18px;
+        height: 18px;
+        border-radius: 9px;
+        border-width: 1.35px;
+        border-color: root.active ? StudioTheme.accent : StudioTheme.text-secondary;
+        background: root.active ? StudioTheme.accent : transparent;
+
+        Path {
+            width: parent.width;
+            height: parent.height;
+            viewbox-x: 0;
+            viewbox-y: 0;
+            viewbox-width: 24;
+            viewbox-height: 24;
+            fill: transparent;
+            stroke: root.active ? StudioTheme.accent-fg : StudioTheme.accent;
+            stroke-width: 2.2px;
+            commands: IconPaths.info-i;
+        }
+    }
+}
+
+export component RadioDot inherits Rectangle {
+    in property <bool> selected: false;
+    width: 15px;
+    height: 15px;
+    border-radius: 7.5px;
+    border-width: 1.5px;
+    border-color: root.selected ? StudioTheme.accent : StudioTheme.radio-off;
+    background: root.selected ? StudioTheme.accent : transparent;
+
+    if root.selected: Rectangle {
+        x: 4.5px;
+        y: 4.5px;
+        width: 6px;
+        height: 6px;
+        border-radius: 3px;
+        background: StudioTheme.accent-fg;
+    }
+}
+
+// ================= MACOS NATIVE PRIMITIVES =================
+
+export component MacSwitch inherits Rectangle {
+    in-out property <bool> checked: false;
+    in property <bool> controlled: false;
+    callback toggled(bool);
+
+    width: 38px;
+    height: 21px;
+    border-radius: 10.5px;
+    background: root.checked ? StudioTheme.green : StudioTheme.switch-off;
+    animate background { duration: 150ms; easing: ease-in-out; }
+
+    ta := TouchArea {
+        clicked => {
+            if !root.controlled {
+                root.checked = !root.checked;
+                root.toggled(root.checked);
+            } else {
+                root.toggled(!root.checked);
+            }
+        }
+    }
+
+    Rectangle {
+        y: 2px;
+        x: root.checked ? 19px : 2px;
+        width: 17px;
+        height: 17px;
+        border-radius: 8.5px;
+        background: #ffffff;
+        border-width: 0.5px;
+        border-color: #00000018;
+        drop-shadow-blur: 2px;
+        drop-shadow-offset-y: 1px;
+        drop-shadow-color: #00000028;
+        animate x { duration: 150ms; easing: ease-in-out; }
+    }
+}
+
+export component GroupedCard inherits Rectangle {
+    vertical-stretch: 0;
+    background: StudioTheme.card;
+    border-radius: 9px;
+    border-width: 1px;
+    border-color: StudioTheme.border;
+    drop-shadow-blur: StudioTheme.dark ? 0px : 3px;
+    drop-shadow-offset-y: 1px;
+    drop-shadow-color: StudioTheme.dark ? transparent : #0000000a;
+    clip: true;
+}
+
+export component Hairline inherits Rectangle {
+    in property <length> inset-left: 12px;
+    height: 1px;
+    background: transparent;
+
+    Rectangle {
+        x: root.inset-left;
+        y: 0px;
+        width: max(0px, parent.width - root.inset-left);
+        height: 1px;
+        background: StudioTheme.divider;
+    }
+}
+
+export component SectionHeader inherits HorizontalLayout {
+    in property <string> title;
+    padding-left: 3px;
+    padding-right: 3px;
+    padding-top: 1px;
+
+    Text {
+        text: root.title;
+        color: StudioTheme.text-secondary;
+        font-size: 11.5px;
+        font-weight: 600;
+        vertical-alignment: center;
+        horizontal-stretch: 1;
+        overflow: elide;
+    }
+}
+
+export component MacButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> primary: false;
+    in property <bool> danger: false;
+    in property <bool> enabled: true;
+    in property <bool> small: false;
+    callback clicked;
+
+    height: root.small ? 26px : 31px;
+    min-width: 0px;
+    border-radius: root.small ? 6px : 7px;
+    border-width: root.primary ? 0px : 1px;
+    border-color: root.danger ? StudioTheme.red-border : StudioTheme.btn-border;
+    opacity: root.enabled ? 1.0 : 0.45;
+    background: root.primary
+        ? (ta.pressed ? StudioTheme.accent-press : (ta.has-hover ? StudioTheme.accent-hover : StudioTheme.accent))
+        : (root.danger
+            ? (ta.has-hover ? StudioTheme.red-hover : StudioTheme.red-soft)
+            : (ta.pressed ? StudioTheme.btn-press : (ta.has-hover ? StudioTheme.btn-hover : StudioTheme.btn-bg)));
+
+    ta := TouchArea {
+        enabled: root.enabled;
+        clicked => { root.clicked(); }
+    }
+
+    HorizontalLayout {
+        padding-left: root.small ? 10px : 12px;
+        padding-right: root.small ? 10px : 12px;
+        Text {
+            text: root.label;
+            color: root.primary ? StudioTheme.accent-fg : (root.danger ? StudioTheme.red : StudioTheme.text-primary);
+            font-size: root.small ? 11.5px : 12.5px;
+            font-weight: root.primary ? 600 : 500;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+}
+
+export component MiniBadge inherits Rectangle {
+    in property <string> label;
+    in property <color> text-color: StudioTheme.text-secondary;
+    in property <color> bg-color: StudioTheme.badge-neutral;
+
+    height: 18px;
+    horizontal-stretch: 0;
+    border-radius: 5px;
+    background: root.bg-color;
+
+    HorizontalLayout {
+        padding-left: 6px;
+        padding-right: 6px;
+        Text {
+            text: root.label;
+            color: root.text-color;
+            font-size: 10px;
+            font-weight: 600;
+            vertical-alignment: center;
+            horizontal-alignment: center;
+        }
+    }
+}
+
+export component MacSegmentItem inherits Rectangle {
+    in property <string> label;
+    in property <bool> active;
+    in property <bool> tiny: false;
+    callback clicked;
+
+    height: root.tiny ? 20px : 24px;
+    min-width: 0px;
+    horizontal-stretch: 1;
+    border-radius: root.tiny ? 5px : 6px;
+    background: root.active ? StudioTheme.segment-active : (ta.has-hover ? StudioTheme.card-hover : transparent);
+    border-width: root.active ? 1px : 0px;
+    border-color: StudioTheme.segment-active-border;
+
+    ta := TouchArea {
+        clicked => { root.clicked(); }
+    }
+
+    Text {
+        text: root.label;
+        color: root.active ? StudioTheme.text-primary : StudioTheme.text-secondary;
+        font-size: root.tiny ? 10px : 11.5px;
+        font-weight: root.active ? 600 : 500;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+}
+
+export component ThemeSwitcher inherits Rectangle {
+    in property <int> current-mode: 0;
+    in property <bool> tiny: false;
+    callback select-mode(int);
+
+    height: root.tiny ? 24px : 28px;
+    border-radius: root.tiny ? 6px : 7px;
+    background: StudioTheme.segment-track;
+
+    HorizontalLayout {
+        padding: 2px;
+        spacing: 2px;
+        MacSegmentItem {
+            label: "自动";
+            tiny: root.tiny;
+            active: root.current-mode == 0;
+            clicked => { root.select-mode(0); }
+        }
+        MacSegmentItem {
+            label: "浅色";
+            tiny: root.tiny;
+            active: root.current-mode == 1;
+            clicked => { root.select-mode(1); }
+        }
+        MacSegmentItem {
+            label: "深色";
+            tiny: root.tiny;
+            active: root.current-mode == 2;
+            clicked => { root.select-mode(2); }
+        }
+    }
+}
+
+export component SettingSwitchRow inherits Rectangle {
+    in property <string> title;
+    in property <string> subtitle: "";
+    in-out property <bool> checked: false;
+    callback toggled(bool);
+
+    background: ta.has-hover ? StudioTheme.card-hover : transparent;
+
+    ta := TouchArea {
+        clicked => {
+            root.checked = !root.checked;
+            root.toggled(root.checked);
+        }
+    }
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        padding-top: 8px;
+        padding-bottom: 8px;
+        spacing: 10px;
+        alignment: space-between;
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            spacing: 1px;
+            alignment: center;
+
+            Text {
+                text: root.title;
+                color: StudioTheme.text-primary;
+                font-size: 12.5px;
+                font-weight: 500;
+                wrap: word-wrap;
+            }
+            if root.subtitle != "": Text {
+                text: root.subtitle;
+                color: StudioTheme.text-secondary;
+                font-size: 11px;
+                wrap: word-wrap;
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+            MacSwitch {
+                checked <=> root.checked;
+                toggled(v) => { root.toggled(v); }
+            }
+        }
+    }
+}
+
+export component SidebarNavItem inherits Rectangle {
+    in property <string> label;
+    in property <int> icon-kind; // 0=home, 1=config, 2=data, 3=settings
+    in property <bool> active;
+    callback clicked;
+
+    height: 30px;
+    border-radius: 6px;
+    background: root.active ? StudioTheme.accent-soft : (ta.has-hover ? StudioTheme.sidebar-hover : transparent);
+
+    ta := TouchArea {
+        clicked => { root.clicked(); }
+    }
+
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        spacing: 8px;
+
+        VerticalLayout {
+            alignment: center;
+            if root.icon-kind == 0: IconHome { tint: root.active ? StudioTheme.sidebar-active-text : StudioTheme.text-secondary; }
+            if root.icon-kind == 1: IconSliders { tint: root.active ? StudioTheme.sidebar-active-text : StudioTheme.text-secondary; }
+            if root.icon-kind == 2: IconPulse { tint: root.active ? StudioTheme.sidebar-active-text : StudioTheme.text-secondary; }
+            if root.icon-kind == 3: IconGear { tint: root.active ? StudioTheme.sidebar-active-text : StudioTheme.text-secondary; }
+        }
+
+        Text {
+            text: root.label;
+            color: root.active ? StudioTheme.sidebar-active-text : StudioTheme.text-primary;
+            font-size: 12.5px;
+            font-weight: root.active ? 600 : 500;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+            overflow: elide;
+        }
+    }
+}
+
+export component MobileTabItem inherits Rectangle {
+    in property <string> label;
+    in property <int> icon-kind; // 0=home, 1=config, 2=data, 3=settings
+    in property <bool> active;
+    callback clicked;
+
+    horizontal-stretch: 1;
+    min-width: 0px;
+    background: transparent;
+
+    ta := TouchArea {
+        clicked => { root.clicked(); }
+    }
+
+    VerticalLayout {
+        alignment: center;
+        spacing: 2px;
+        padding-top: 5px;
+        padding-bottom: 5px;
+
+        HorizontalLayout {
+            alignment: center;
+            if root.icon-kind == 0: IconHome { width: 18px; height: 18px; tint: root.active ? StudioTheme.accent : StudioTheme.text-secondary; }
+            if root.icon-kind == 1: IconSliders { width: 18px; height: 18px; tint: root.active ? StudioTheme.accent : StudioTheme.text-secondary; }
+            if root.icon-kind == 2: IconPulse { width: 18px; height: 18px; tint: root.active ? StudioTheme.accent : StudioTheme.text-secondary; }
+            if root.icon-kind == 3: IconGear { width: 18px; height: 18px; tint: root.active ? StudioTheme.accent : StudioTheme.text-secondary; }
+        }
+
+        Text {
+            text: root.label;
+            color: root.active ? StudioTheme.accent : StudioTheme.text-secondary;
+            font-size: 10px;
+            font-weight: root.active ? 600 : 500;
+            horizontal-alignment: center;
+            overflow: elide;
+        }
+    }
+}
+
+export component StatTile inherits GroupedCard {
+    in property <string> label;
+    in property <string> value;
+    in property <string> sub: "";
+    in property <color> value-color: StudioTheme.text-primary;
+
+    min-width: 0px;
+    horizontal-stretch: 1;
+
+    VerticalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        padding-top: 8px;
+        padding-bottom: 8px;
+        spacing: 2px;
+        Text {
+            text: root.label;
+            color: StudioTheme.text-secondary;
+            font-size: 10.5px;
+            font-weight: 600;
+            overflow: elide;
+        }
+        Text {
+            text: root.value;
+            color: root.value-color;
+            font-size: 13.5px;
+            font-weight: 700;
+            overflow: elide;
+        }
+        if root.sub != "": Text {
+            text: root.sub;
+            color: StudioTheme.text-tertiary;
+            font-size: 10px;
+            overflow: elide;
+        }
+    }
+}

@@ -1,0 +1,164 @@
+import { Palette } from "std-widgets.slint";
+
+export struct NodeRow {
+    id: string,
+    remark: string,
+    endpoint: string,
+    protocol: string,
+    uot: string,
+    concurrency-badge: string,
+    is-active: bool,
+    is-backup: bool,
+    latency: string,
+    latency-level: int, // 0=idle, 1=testing, 2=good(<150ms), 3=warn(150-349ms), 4=fail/slow
+}
+
+export struct RuleRow {
+    key: string,
+    label: string,
+    entries: string,
+    updated-at: string,
+    has-backup: bool,
+}
+
+// ================= LIBRARIES.DEV MONOCHROME STUDIO THEME (LIGHT + DARK) =================
+
+export global StudioTheme {
+    in-out property <int> mode: 0; // 0=跟随系统, 1=浅色, 2=深色
+    out property <bool> dark: mode == 2 || (mode == 0 && Palette.color-scheme == ColorScheme.dark);
+
+    // Surfaces (libraries.dev gallery paper light / matte obsidian dark)
+    out property <color> canvas: dark ? #0e0e10 : #fdfdfd;
+    out property <color> sidebar: dark ? #141416 : #f6f6f7;
+    out property <color> toolbar: dark ? #111113 : #fdfdfd;
+    out property <color> card: dark ? #18181b : #ffffff;
+    out property <color> card-hover: dark ? #1f1f23 : #f7f7f8;
+    out property <color> card-inset: dark ? #131316 : #f8f8f9;
+
+    // Ultra-delicate hairline borders & dividers
+    out property <color> border: dark ? #27272b : #ebebed;
+    out property <color> divider: dark ? #232327 : #f0f0f2;
+
+    // Stark Studio Typography
+    out property <color> text-primary: dark ? #f5f5f5 : #0d0d0d;
+    out property <color> text-secondary: dark ? #9a9aa2 : #6c6c6c;
+    out property <color> text-tertiary: dark ? #6e6e77 : #8f8f8f;
+
+    // Signature Monochrome Studio Accents (ZERO generic blue)
+    out property <color> accent: dark ? #f5f5f5 : #0d0d0d;
+    out property <color> accent-hover: dark ? #e4e4e7 : #262626;
+    out property <color> accent-press: dark ? #d4d4d8 : #000000;
+    out property <color> accent-fg: dark ? #0d0d0d : #ffffff;
+    out property <color> accent-soft: dark ? #242429 : #ececef;
+    out property <color> accent-row: dark ? #202025 : #f5f5f7;
+    out property <color> accent-border: dark ? #3f3f46 : #d4d4d8;
+    out property <color> sidebar-active-text: dark ? #ffffff : #0d0d0d;
+
+    // Purposeful Semantic Status Colors ONLY
+    out property <color> green: dark ? #22c55e : #16a34a;
+    out property <color> green-soft: dark ? #11291b : #ecfdf3;
+    out property <color> green-border: dark ? #1f4d32 : #a7f3d0;
+
+    out property <color> amber: dark ? #f59e0b : #d97706;
+    out property <color> amber-soft: dark ? #2c2110 : #fef3c7;
+
+    out property <color> red: dark ? #ef4444 : #dc2626;
+    out property <color> red-soft: dark ? #2e1517 : #fef2f2;
+    out property <color> red-hover: dark ? #3d1c1f : #fee2e2;
+    out property <color> red-border: dark ? #572429 : #fecaca;
+
+    // Controls
+    out property <color> switch-off: dark ? #323238 : #d4d4d8;
+    out property <color> segment-track: dark ? #222226 : #f3f3f4;
+    out property <color> segment-active: dark ? #303036 : #ffffff;
+    out property <color> segment-active-border: dark ? #3f3f46 : #e4e4e7;
+    out property <color> btn-bg: dark ? #222226 : #ffffff;
+    out property <color> btn-hover: dark ? #2b2b30 : #f4f4f5;
+    out property <color> btn-press: dark ? #1c1c20 : #ebebed;
+    out property <color> btn-border: dark ? #333339 : #e4e4e7;
+    out property <color> badge-neutral: dark ? #222226 : #f3f3f4;
+    out property <color> badge-neutral-text: dark ? #d4d4d8 : #3f3f46;
+    out property <color> radio-off: dark ? #52525b : #c4c4cc;
+    out property <color> sidebar-hover: dark ? #1d1d21 : #ececef;
+    out property <color> toast-bg: dark ? #1c1c20 : #f4f4f5;
+    out property <color> toast-text: dark ? #f5f5f5 : #0d0d0d;
+
+    public pure function routing-mode-to-index(mode: string) -> int {
+        if mode == "global" { return 1; }
+        if mode == "proxy-foreign" { return 2; }
+        if mode == "bypass-cn-ip" { return 3; }
+        if mode == "custom" { return 4; }
+        if mode == "direct" { return 5; }
+        return 0;
+    }
+
+    public pure function index-to-routing-mode(idx: int) -> string {
+        if idx == 1 { return "global"; }
+        if idx == 2 { return "proxy-foreign"; }
+        if idx == 3 { return "bypass-cn-ip"; }
+        if idx == 4 { return "custom"; }
+        if idx == 5 { return "direct"; }
+        return "bypass-cn";
+    }
+
+    public pure function routing-mode-desc(mode: string) -> string {
+        if mode == "global" { return "除局域网与节点外，所有流量均走代理"; }
+        if mode == "proxy-foreign" { return "仅 GFWList 与自定义代理名单走代理"; }
+        if mode == "bypass-cn-ip" { return "仅按大陆 IPv4/IPv6 网段直连"; }
+        if mode == "custom" { return "仅按下方自定义直连 / 代理 / 拦截分流"; }
+        if mode == "direct" { return "全部连接直接放行，仅保留本地监听"; }
+        return "大陆域名与 IP 直连，海外流量走代理（推荐）";
+    }
+
+    public pure function per-app-mode-to-index(mode: string) -> int {
+        if mode == "bypass-selected" { return 1; }
+        if mode == "proxy-only-selected" { return 2; }
+        return 0;
+    }
+
+    public pure function index-to-per-app-mode(idx: int) -> string {
+        if idx == 1 { return "bypass-selected"; }
+        if idx == 2 { return "proxy-only-selected"; }
+        return "all-apps";
+    }
+
+    public pure function latency-color(level: int) -> color {
+        if level == 1 { return StudioTheme.text-primary; }
+        if level == 2 { return StudioTheme.green; }
+        if level == 3 { return StudioTheme.amber; }
+        if level == 4 { return StudioTheme.red; }
+        return StudioTheme.text-secondary;
+    }
+
+    public pure function latency-bg(level: int) -> color {
+        if level == 1 { return StudioTheme.accent-soft; }
+        if level == 2 { return StudioTheme.green-soft; }
+        if level == 3 { return StudioTheme.amber-soft; }
+        if level == 4 { return StudioTheme.red-soft; }
+        return StudioTheme.badge-neutral;
+    }
+
+    public pure function tab-title(tab: int) -> string {
+        if tab == 1 { return "配置与分流"; }
+        if tab == 2 { return "数据与日志"; }
+        if tab == 3 { return "设置"; }
+        return "NaiveProxy UoT";
+    }
+}
+
+// ================= SHARED STROKE ICON PATH CONSTANTS =================
+
+export global IconPaths {
+    out property <string> home: "M 3.5 11.2 L 12 4.2 L 20.5 11.2 M 6 9.5 V 19.2 Q 6 20 6.8 20 H 17.2 Q 18 20 18 19.2 V 9.5 M 10 20 V 14.5 Q 10 13.8 10.7 13.8 H 13.3 Q 14 13.8 14 14.5 V 20";
+    out property <string> sliders: "M 3 6 H 8 M 12 6 H 21 M 10 3.8 V 8.2 M 3 12 H 14 M 18 12 H 21 M 16 9.8 V 14.2 M 3 18 H 6 M 10 18 H 21 M 8 15.8 V 20.2";
+    out property <string> pulse: "M 2.5 12.5 H 6.5 L 9.5 5.2 L 13.5 18.8 L 16.5 10.5 L 18.5 12.5 H 21.5";
+    out property <string> gear: "M 10.6 2.5 L 13.4 2.5 L 14.0 4.8 L 15.8 5.6 L 17.8 4.3 L 19.7 6.2 L 18.4 8.2 L 19.2 10.0 L 21.5 10.6 L 21.5 13.4 L 19.2 14.0 L 18.4 15.8 L 19.7 17.8 L 17.8 19.7 L 15.8 18.4 L 14.0 19.2 L 13.4 21.5 L 10.6 21.5 L 10.0 19.2 L 8.2 18.4 L 6.2 19.7 L 4.3 17.8 L 5.6 15.8 L 4.8 14.0 L 2.5 13.4 L 2.5 10.6 L 4.8 10.0 L 5.6 8.2 L 4.3 6.2 L 6.2 4.3 L 8.2 5.6 L 10.0 4.8 Z";
+    out property <string> scan: "M 4 8.5 V 5.5 Q 4 4 5.5 4 H 8.5 M 15.5 4 H 18.5 Q 20 4 20 5.5 V 8.5 M 20 15.5 V 18.5 Q 20 20 18.5 20 H 15.5 M 8.5 20 H 5.5 Q 4 20 4 18.5 V 15.5 M 6 12 H 18";
+    out property <string> plus: "M 12 4.5 V 19.5 M 4.5 12 H 19.5";
+    out property <string> chevron-right: "M 9 5.5 L 15.5 12 L 9 18.5";
+    out property <string> chevron-down: "M 5.5 9 L 12 15.5 L 18.5 9";
+    out property <string> bolt: "M 13.5 2.5 L 4.5 13.5 H 11.5 L 10.5 21.5 L 19.5 10.5 H 12.5 Z";
+    out property <string> globe: "M 12 3 A 9 9 0 1 0 12 21 A 9 9 0 1 0 12 3 Z M 3.5 12 H 20.5 M 12 3 C 14.8 6 14.8 18 12 21 M 12 3 C 9.2 6 9.2 18 12 21";
+    out property <string> close: "M 6 6 L 18 18 M 18 6 L 6 18";
+    out property <string> info-i: "M 12 7.2 V 8.8 M 12 11.4 V 17.0";
+}

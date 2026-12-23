@@ -1,0 +1,336 @@
+import { ComboBox, LineEdit, TextEdit } from "std-widgets.slint";
+import { StudioTheme } from "../theme.slint";
+import { GroupedCard, IconClose, MacButton, MacSegmentItem, MacSwitch } from "../components.slint";
+
+export component NodeFormDrawer inherits GroupedCard {
+    in property <bool> compact: false;
+    in property <bool> is-android: false;
+    in-out property <bool> show-add-drawer;
+    in-out property <int> add-drawer-mode;
+    in-out property <string> editing-node-id;
+
+    in-out property <string> import-text;
+    in-out property <string> form-remark;
+    in-out property <string> form-port;
+    in-out property <string> form-server;
+    in-out property <string> form-username;
+    in-out property <string> form-password;
+    in-out property <string> form-protocol;
+    in-out property <int> form-protocol-idx;
+    in-out property <string> form-uot;
+    in-out property <int> form-uot-idx;
+    in-out property <bool> form-padding;
+    in-out property <int> form-concurrency-idx;
+    in-out property <bool> form-no-pq;
+    in-out property <string> form-host-ip;
+
+    callback cancel-edit-node();
+    callback scan-qr-android();
+    callback import-nodes-batch();
+    callback add-manual-node();
+
+    border-color: StudioTheme.accent-border;
+
+    VerticalLayout {
+        padding: 12px;
+        spacing: 9px;
+
+        HorizontalLayout {
+            spacing: 8px;
+            Text {
+                text: root.editing-node-id != "" ? "编辑节点" : "添加 / 导入节点";
+                color: StudioTheme.text-primary;
+                font-size: 12.5px;
+                font-weight: 600;
+                horizontal-stretch: 1;
+                vertical-alignment: center;
+            }
+            Rectangle {
+                width: 24px;
+                height: 24px;
+                border-radius: 5px;
+                background: close-drawer-ta.has-hover ? StudioTheme.card-hover : transparent;
+                close-drawer-ta := TouchArea {
+                    clicked => {
+                        if root.editing-node-id != "" {
+                            root.cancel-edit-node();
+                        } else {
+                            root.show-add-drawer = false;
+                        }
+                    }
+                }
+                IconClose {
+                    x: 5.5px;
+                    y: 5.5px;
+                    tint: StudioTheme.text-secondary;
+                }
+            }
+        }
+
+        if root.editing-node-id == "": Rectangle {
+            height: 28px;
+            border-radius: 7px;
+            background: StudioTheme.segment-track;
+            HorizontalLayout {
+                padding: 2px;
+                spacing: 2px;
+                MacSegmentItem {
+                    label: "链接 / JSON 批量导入";
+                    active: root.add-drawer-mode == 0;
+                    clicked => { root.add-drawer-mode = 0; }
+                }
+                MacSegmentItem {
+                    label: "手动填写节点";
+                    active: root.add-drawer-mode == 1;
+                    clicked => { root.add-drawer-mode = 1; }
+                }
+            }
+        }
+
+        // Batch Import Panel
+        if root.editing-node-id == "" && root.add-drawer-mode == 0: VerticalLayout {
+            spacing: 8px;
+            Text {
+                text: "支持多行 naive+https:// / naive+quic:// 链接或 forwardproxy JSON";
+                color: StudioTheme.text-secondary;
+                font-size: 11px;
+                wrap: word-wrap;
+            }
+            TextEdit {
+                height: 78px;
+                min-width: 0px;
+                text <=> root.import-text;
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                if root.is-android: MacButton {
+                    label: "相机扫码导入";
+                    small: true;
+                    horizontal-stretch: 1;
+                    clicked => { root.scan-qr-android(); }
+                }
+                MacButton {
+                    label: "解析并导入节点";
+                    primary: true;
+                    small: true;
+                    horizontal-stretch: 1;
+                    clicked => { root.import-nodes-batch(); }
+                }
+            }
+        }
+
+        // Manual Add / Edit Panel (with side-by-side Protocol & UDP/UoT ComboBoxes)
+        if root.editing-node-id != "" || root.add-drawer-mode == 1: VerticalLayout {
+            spacing: 8px;
+
+            HorizontalLayout {
+                spacing: 8px;
+                LineEdit {
+                    placeholder-text: "备注 (如 HK-UoT)";
+                    text <=> root.form-remark;
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                }
+                LineEdit {
+                    placeholder-text: "端口";
+                    text <=> root.form-port;
+                    width: 72px;
+                }
+            }
+
+            LineEdit {
+                placeholder-text: "服务器域名或 IP";
+                text <=> root.form-server;
+                min-width: 0px;
+            }
+
+            HorizontalLayout {
+                spacing: 8px;
+                LineEdit {
+                    placeholder-text: "用户名";
+                    text <=> root.form-username;
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                }
+                LineEdit {
+                    placeholder-text: "密码";
+                    text <=> root.form-password;
+                    input-type: password;
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                }
+            }
+
+            // Side-by-side Protocol & UDP/UoT Select Controls
+            HorizontalLayout {
+                spacing: 8px;
+
+                HorizontalLayout {
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    spacing: 6px;
+                    Text {
+                        text: "协议";
+                        color: StudioTheme.text-secondary;
+                        font-size: 11.5px;
+                        vertical-alignment: center;
+                        horizontal-stretch: 0;
+                    }
+                    ComboBox {
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        height: 28px;
+                        model: ["HTTPS", "QUIC"];
+                        current-index <=> root.form-protocol-idx;
+                        selected => {
+                            root.form-protocol = self.current-index == 1 ? "quic" : "https";
+                            if self.current-index == 1 {
+                                root.form-concurrency-idx = 0;
+                            } else if root.editing-node-id == "" {
+                                root.form-concurrency-idx = 1;
+                            }
+                        }
+                    }
+                }
+
+                HorizontalLayout {
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    spacing: 6px;
+                    Text {
+                        text: "UDP";
+                        color: StudioTheme.text-secondary;
+                        font-size: 11.5px;
+                        vertical-alignment: center;
+                        horizontal-stretch: 0;
+                    }
+                    ComboBox {
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        height: 28px;
+                        model: ["UoT v2", "UoT v1", "关闭 UDP"];
+                        current-index <=> root.form-uot-idx;
+                        selected => {
+                            root.form-uot = self.current-index == 1 ? "1"
+                                : (self.current-index == 2 ? "0" : "2");
+                        }
+                    }
+                }
+            }
+
+            // Acceleration options: Concurrency + Optional Fixed Host IP
+            if !root.compact: HorizontalLayout {
+                spacing: 8px;
+
+                HorizontalLayout {
+                    horizontal-stretch: 0;
+                    spacing: 6px;
+                    Text {
+                        text: "并发";
+                        color: StudioTheme.text-secondary;
+                        font-size: 11.5px;
+                        vertical-alignment: center;
+                        horizontal-stretch: 0;
+                    }
+                    ComboBox {
+                        width: 146px;
+                        height: 28px;
+                        model: ["1 (默认)", "2 (推荐加速)", "3", "4 (高并发)"];
+                        current-index <=> root.form-concurrency-idx;
+                    }
+                }
+
+                LineEdit {
+                    placeholder-text: "固定节点 IP (可选，留空自动解析)";
+                    text <=> root.form-host-ip;
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                }
+            }
+
+            if root.compact: VerticalLayout {
+                spacing: 8px;
+
+                HorizontalLayout {
+                    spacing: 6px;
+                    Text {
+                        text: "并发";
+                        color: StudioTheme.text-secondary;
+                        font-size: 11.5px;
+                        vertical-alignment: center;
+                        horizontal-stretch: 0;
+                    }
+                    ComboBox {
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        height: 28px;
+                        model: ["1 (默认)", "2 (推荐加速)", "3", "4 (高并发)"];
+                        current-index <=> root.form-concurrency-idx;
+                    }
+                }
+
+                LineEdit {
+                    placeholder-text: "固定节点 IP (可选，留空自动解析)";
+                    text <=> root.form-host-ip;
+                    min-width: 0px;
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: space-between;
+                Text {
+                    text: "启用流量 Padding 抗长度分析";
+                    color: StudioTheme.text-primary;
+                    font-size: 12px;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                    overflow: elide;
+                }
+                VerticalLayout {
+                    alignment: center;
+                    MacSwitch { checked <=> root.form-padding; }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: space-between;
+                Text {
+                    text: "关闭后量子握手 (抗大包分片)";
+                    color: StudioTheme.text-primary;
+                    font-size: 12px;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                    overflow: elide;
+                }
+                VerticalLayout {
+                    alignment: center;
+                    MacSwitch { checked <=> root.form-no-pq; }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 8px;
+                if !root.compact: Rectangle {
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    background: transparent;
+                }
+                if root.editing-node-id != "": MacButton {
+                    label: "取消";
+                    small: true;
+                    horizontal-stretch: root.compact ? 1 : 0;
+                    clicked => { root.cancel-edit-node(); }
+                }
+                MacButton {
+                    label: root.editing-node-id != "" ? "保存修改" : "保存节点";
+                    primary: true;
+                    small: true;
+                    horizontal-stretch: root.compact ? 1 : 0;
+                    clicked => { root.add-manual-node(); }
+                }
+            }
+        }
+    }
+}

@@ -1,45 +1,30 @@
 //! High-level unified EngineController shared by Desktop (macOS/Win/Linux) and Android.
 
+mod bypass;
+mod probe;
+
+pub use probe::{ProbeItem, ProbeReport};
+
+use bypass::PreResolvedHostCache;
 use crate::config::{AppConfig, RoutingMode};
-use crate::dns::fakeip::{is_rfc2544_benchmark, FakeIpPool};
-use crate::dns::wire::{build_query, QTYPE_A};
 use crate::dns::SplitDnsService;
 use crate::inbound::mixed::serve_mixed_listener;
 use crate::inbound::tun_stack::run_tun_stack;
 use crate::inbound::{DirectDnsCache, RouterContext, TrafficStats, UpstreamManager};
 use crate::log_buf::{LogCategory, LogStore};
 use crate::naive_proc::{locate_naive_binary, query_naive_version, NaiveProcess};
-use crate::router::ip_radix::is_private_or_reserved;
 use crate::router::{RuleEngine, RuleStats};
-use crate::socks5::{dial_direct_tcp, socks5_connect, socks5_connect_addr, TargetAddr};
-use crate::uot::UotConn;
 use std::collections::HashMap;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, RwLock};
-use std::time::{Duration, Instant, SystemTime};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use std::time::{Duration, SystemTime};
 use tokio::net::TcpListener;
 use tokio::sync::{mpsc, Mutex as AsyncMutex};
 use tokio::task::JoinHandle;
 
 pub type TunChannels = (mpsc::Receiver<Vec<u8>>, mpsc::Sender<Vec<u8>>);
-type PreResolvedHostCache = HashMap<String, (Vec<IpAddr>, Instant)>;
-
-#[derive(Debug, Clone, Default)]
-pub struct ProbeItem {
-    pub ok: bool,
-    pub latency_ms: u64,
-    pub detail: String,
-}
-
-#[derive(Debug, Clone, Default)]
-pub struct ProbeReport {
-    pub direct_cn: ProbeItem,
-    pub proxy_tcp: ProbeItem,
-    pub proxy_uot: ProbeItem,
-}
 
 #[derive(Debug, Clone, Default)]
 pub struct RuntimeSnapshot {
@@ -232,100 +217,6 @@ impl EngineController {
         ver
     }
 
-    fn cache_pre_resolved_host(&self, host: &str, ips: Vec<IpAddr>) {
-        if ips.is_empty() {
-            return;
-        }
-        let key = host.trim().to_ascii_lowercase();
-        if key.is_empty() {
-            return;
-        }
-        let mut cache = self.pre_resolved_hosts.lock().unwrap();
-        let now = Instant::now();
-        cache.retain(|_, (_, ts)| now.saturating_duration_since(*ts) < Duration::from_secs(60));
-        cache.insert(key, (ips, now));
-    }
-
-    fn get_pre_resolved_host(&self, host: &str) -> Option<Vec<IpAddr>> {
-        let key = host.trim().to_ascii_lowercase();
-        if key.is_empty() {
-            return None;
-        }
-        let now = Instant::now();
-        let cache = self.pre_resolved_hosts.lock().unwrap();
-        cache.get(&key).and_then(|(ips, ts)| {
-            if now.saturating_duration_since(*ts) < Duration::from_secs(60) && !ips.is_empty() {
-                Some(ips.clone())
-            } else {
-                None
-            }
-        })
-    }
-
-    /// Collect deduplicated public unicast IPs that must bypass desktop TUN routes
-    /// (active & backup node `server` + `host_resolver_ip`, plus configured `dns.cn_servers`).
-    pub async fn collect_tun_bypass_ips(&self) -> Vec<IpAddr> {
-        let cfg = self.config();
-        let fakeip = FakeIpPool::new(&cfg.dns.fakeip_v4, &cfg.dns.fakeip_v6);
-        let mut out: Vec<IpAddr> = Vec::new();
-
-        let push_if_valid = |ip: IpAddr, out: &mut Vec<IpAddr>| {
-            if !is_private_or_reserved(ip)
-                && !fakeip.is_fake_ip(ip)
-                && !is_rfc2544_benchmark(ip)
-                && !out.contains(&ip)
-            {
-                out.push(ip);
-            }
-        };
-
-        let mut nodes_to_collect = Vec::new();
-        if let Some(primary) = cfg.active_node() {
-            nodes_to_collect.push(primary.clone());
-        }
-        if let Some(backup) = cfg.backup_node() {
-            nodes_to_collect.push(backup.clone());
-        }
-
-        for node in &nodes_to_collect {
-            if let Some(ip) = parse_ip_literal(&node.host_resolver_ip) {
-                push_if_valid(ip, &mut out);
-            }
-            let server = node.server.trim();
-            if server.is_empty() {
-                continue;
-            }
-            if let Some(ip) = parse_ip_literal(server) {
-                push_if_valid(ip, &mut out);
-            } else if let Ok(Ok(addrs)) = tokio::time::timeout(
-                Duration::from_secs(3),
-                tokio::net::lookup_host((server, node.port)),
-            )
-            .await
-            {
-                let mut host_ips = Vec::new();
-                for sa in addrs {
-                    let ip = sa.ip();
-                    if !fakeip.is_fake_ip(ip) && !is_rfc2544_benchmark(ip) {
-                        if !host_ips.contains(&ip) {
-                            host_ips.push(ip);
-                        }
-                        push_if_valid(ip, &mut out);
-                    }
-                }
-                self.cache_pre_resolved_host(server, host_ips);
-            }
-        }
-
-        for srv in &cfg.dns.cn_servers {
-            if let Some(ip) = parse_dns_server_ip(srv) {
-                push_if_valid(ip, &mut out);
-            }
-        }
-
-        out
-    }
-
     /// Start naive core + mixed proxy + optional TUN packet channels (default outbound options: `0, 0`).
     /// Preserves 100% source compatibility for Android VpnService and existing callers.
     pub async fn start_with_tun(&self, tun_channels: Option<TunChannels>) -> Result<(), String> {
@@ -351,7 +242,9 @@ impl EngineController {
         let backup = cfg.backup_node().cloned();
 
         let bin_path = locate_naive_binary(&cfg.naive_bin_path, &self.data_dir)
-            .ok_or_else(|| "未找到 naive 内核二进制，请先在「自动更新」中下载或检查安装包".to_string())?;
+            .ok_or_else(|| {
+                "未找到 naive 内核二进制，请先在「自动更新」中下载或检查安装包".to_string()
+            })?;
 
         // Pre-bind local mixed proxy listener before spawning naive so port conflicts fail fast
         let bind_host = if cfg.allow_lan { "0.0.0.0" } else { "127.0.0.1" };
@@ -406,7 +299,9 @@ impl EngineController {
         let rules = Arc::new(RwLock::new(rules_engine));
 
         let primary_socks = format!("127.0.0.1:{}", cfg.primary_socks_port);
-        let backup_socks = backup.as_ref().map(|_| format!("127.0.0.1:{}", cfg.backup_socks_port));
+        let backup_socks = backup
+            .as_ref()
+            .map(|_| format!("127.0.0.1:{}", cfg.backup_socks_port));
         let upstream = UpstreamManager::new(
             primary_socks,
             backup_socks,
@@ -440,24 +335,7 @@ impl EngineController {
             outbound_ifindex,
         });
 
-        // Non-blocking tunnel pre-warm: once naive binds its local SOCKS5 port, open and close a
-        // lightweight CONNECT to pre-warm the TLS 1.3 + HTTP/2 (or QUIC) tunnel in the background.
-        let warm_addr = ctx.upstream.primary_addr;
-        tasks.push(tokio::spawn(async move {
-            let deadline = Instant::now() + Duration::from_millis(1500);
-            let mut ready = false;
-            while Instant::now() < deadline {
-                if tokio::net::TcpStream::connect(warm_addr).await.is_ok() {
-                    ready = true;
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(50)).await;
-            }
-            if ready {
-                let target = TargetAddr::Domain("www.gstatic.com".to_string(), 443);
-                let _ = socks5_connect_addr(warm_addr, &target, Duration::from_secs(3)).await;
-            }
-        }));
+        tasks.push(probe::spawn_tunnel_prewarm(ctx.upstream.primary_addr));
 
         let mixed_ctx = ctx.clone();
         tasks.push(tokio::spawn(async move {
@@ -491,63 +369,6 @@ impl EngineController {
             ),
         );
         Ok(())
-    }
-
-    async fn resolve_node_ips(
-        &self,
-        node: &crate::config::NodeConfig,
-        bootstrap_dns: Option<&SplitDnsService>,
-        server_ips: &mut Vec<IpAddr>,
-    ) -> Option<IpAddr> {
-        if let Some(ip) = parse_ip_literal(&node.host_resolver_ip) {
-            if !server_ips.contains(&ip) {
-                server_ips.push(ip);
-            }
-        }
-        let server = node.server.trim();
-        if server.is_empty() {
-            return None;
-        }
-        if let Some(ip) = parse_ip_literal(server) {
-            if !server_ips.contains(&ip) {
-                server_ips.push(ip);
-            }
-            return Some(ip);
-        }
-
-        let candidates: Vec<IpAddr> = if let Some(cached) = self.get_pre_resolved_host(server) {
-            cached
-        } else if let Some(dns) = bootstrap_dns {
-            let mut ips = Vec::new();
-            if let Some(ip) = dns.resolve_direct_ip(server, false).await {
-                ips.push(ip);
-            }
-            ips
-        } else if let Ok(Ok(addrs)) = tokio::time::timeout(
-            Duration::from_secs(4),
-            tokio::net::lookup_host((server, node.port)),
-        )
-        .await
-        {
-            addrs.map(|sa| sa.ip()).collect()
-        } else {
-            Vec::new()
-        };
-
-        let mut first_ip = None;
-        let mut preferred_v4 = None;
-        for ip in candidates {
-            if first_ip.is_none() {
-                first_ip = Some(ip);
-            }
-            if preferred_v4.is_none() && ip.is_ipv4() {
-                preferred_v4 = Some(ip);
-            }
-            if !server_ips.contains(&ip) {
-                server_ips.push(ip);
-            }
-        }
-        preferred_v4.or(first_ip)
     }
 
     pub async fn stop(&self) {
@@ -694,283 +515,20 @@ impl EngineController {
             ..RuntimeSnapshot::default()
         }
     }
-
-    pub async fn probe_connectivity(&self) -> ProbeReport {
-        let (socks_addr, uot_ver, so_mark, outbound_ifindex) = {
-            let guard = self.session.lock().unwrap();
-            match &*guard {
-                Some(sess) => (
-                    sess.ctx.upstream.active_socks(),
-                    sess.ctx.cfg.uot_version,
-                    sess.ctx.so_mark,
-                    sess.ctx.outbound_ifindex,
-                ),
-                None => {
-                    let c = self.config();
-                    (
-                        format!("127.0.0.1:{}", c.primary_socks_port),
-                        c.uot_version,
-                        0,
-                        0,
-                    )
-                }
-            }
-        };
-
-        let (direct_cn, proxy_tcp, proxy_uot) = tokio::join!(
-            probe_direct_cn(so_mark, outbound_ifindex),
-            probe_socks_tcp(&socks_addr),
-            probe_proxy_uot(&socks_addr, uot_ver)
-        );
-        ProbeReport {
-            direct_cn,
-            proxy_tcp,
-            proxy_uot,
-        }
-    }
-
-    /// Test a specific node's real latency (spawns an ephemeral naive process on a free ephemeral port if not active).
-    pub async fn test_node_latency(&self, node_id: &str) -> ProbeItem {
-        let cfg = self.config();
-        let Some(node) = cfg.nodes.iter().find(|n| n.id == node_id).cloned() else {
-            return ProbeItem {
-                ok: false,
-                latency_ms: 0,
-                detail: "节点不存在".to_string(),
-            };
-        };
-
-        // Reuse active tunnel if already running on this node
-        if let Some(active) = cfg.active_node() {
-            if active.id == node.id && self.is_running_sync() {
-                return probe_socks_tcp(&format!("127.0.0.1:{}", cfg.primary_socks_port)).await;
-            }
-        }
-
-        let Some(bin_path) = locate_naive_binary(&cfg.naive_bin_path, &self.data_dir) else {
-            return ProbeItem {
-                ok: false,
-                latency_ms: 0,
-                detail: "未安装 naive 内核".to_string(),
-            };
-        };
-
-        let probe_port = match allocate_ephemeral_port() {
-            Ok(p) => p,
-            Err(e) => {
-                return ProbeItem {
-                    ok: false,
-                    latency_ms: 0,
-                    detail: format!("分配临时测速端口失败: {e}"),
-                }
-            }
-        };
-
-        let mut tmp_cfg = cfg.clone();
-        tmp_cfg.primary_socks_port = probe_port;
-        let seq = self.probe_seq.fetch_add(1, Ordering::Relaxed);
-        let tmp_dir = self
-            .data_dir
-            .join(format!("run_probe_{}_{}", std::process::id(), seq));
-        let _dir_guard = ProbeDirGuard(tmp_dir.clone());
-
-        let mut proc = match NaiveProcess::start(
-            &bin_path,
-            &tmp_cfg,
-            &node,
-            None,
-            &tmp_dir,
-            self.logs.clone(),
-        )
-        .await
-        {
-            Ok(p) => p,
-            Err(e) => {
-                return ProbeItem {
-                    ok: false,
-                    latency_ms: 0,
-                    detail: e,
-                }
-            }
-        };
-
-        let socks_addr = format!("127.0.0.1:{probe_port}");
-        let ready_deadline = Instant::now() + Duration::from_millis(2500);
-        let mut ready = false;
-        while Instant::now() < ready_deadline {
-            if !proc.is_running() {
-                break;
-            }
-            if tokio::net::TcpStream::connect(&socks_addr).await.is_ok() {
-                ready = true;
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-
-        let res = if ready {
-            probe_socks_tcp(&socks_addr).await
-        } else {
-            ProbeItem {
-                ok: false,
-                latency_ms: 0,
-                detail: "临时 naive 测速进程启动失败或超时".to_string(),
-            }
-        };
-        proc.stop().await;
-        res
-    }
-}
-
-struct ProbeDirGuard(PathBuf);
-impl Drop for ProbeDirGuard {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-fn allocate_ephemeral_port() -> std::io::Result<u16> {
-    let l = std::net::TcpListener::bind("127.0.0.1:0")?;
-    Ok(l.local_addr()?.port())
-}
-
-fn parse_ip_literal(raw: &str) -> Option<IpAddr> {
-    let trimmed = raw.trim().trim_matches(|c| c == '[' || c == ']');
-    if trimmed.is_empty() {
-        return None;
-    }
-    trimmed.parse::<IpAddr>().ok()
-}
-
-fn parse_dns_server_ip(raw: &str) -> Option<IpAddr> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    if let Ok(sa) = trimmed.parse::<SocketAddr>() {
-        return Some(sa.ip());
-    }
-    parse_ip_literal(trimmed)
-}
-
-async fn probe_direct_cn(so_mark: u32, outbound_ifindex: u32) -> ProbeItem {
-    let t0 = Instant::now();
-    let dst = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(223, 5, 5, 5)), 443);
-    match dial_direct_tcp(dst, so_mark, outbound_ifindex, Duration::from_secs(4)).await {
-        Ok(_) => ProbeItem {
-            ok: true,
-            latency_ms: t0.elapsed().as_millis() as u64,
-            detail: "223.5.5.5:443".to_string(),
-        },
-        Err(e) => ProbeItem {
-            ok: false,
-            latency_ms: 0,
-            detail: e.to_string(),
-        },
-    }
-}
-
-async fn probe_socks_tcp(socks: &str) -> ProbeItem {
-    let t0 = Instant::now();
-    let target = TargetAddr::Domain("www.gstatic.com".to_string(), 80);
-    match socks5_connect(socks, &target, Duration::from_secs(6)).await {
-        Ok(mut stream) => {
-            if let Err(e) = stream
-                .write_all(b"HEAD /generate_204 HTTP/1.1\r\nHost: www.gstatic.com\r\nConnection: close\r\n\r\n")
-                .await
-            {
-                return ProbeItem {
-                    ok: false,
-                    latency_ms: 0,
-                    detail: format!("请求写入失败: {e}"),
-                };
-            }
-            let mut buf = [0u8; 64];
-            let ok = tokio::time::timeout(Duration::from_secs(4), stream.read(&mut buf))
-                .await
-                .map(|r| r.map(|n| n > 0).unwrap_or(false))
-                .unwrap_or(false);
-            ProbeItem {
-                ok,
-                latency_ms: if ok { t0.elapsed().as_millis() as u64 } else { 0 },
-                detail: if ok {
-                    "www.gstatic.com:80".to_string()
-                } else {
-                    "HTTP 响应超时或关闭".to_string()
-                },
-            }
-        }
-        Err(e) => ProbeItem {
-            ok: false,
-            latency_ms: 0,
-            detail: e.to_string(),
-        },
-    }
-}
-
-async fn probe_proxy_uot(socks: &str, uot_ver: u8) -> ProbeItem {
-    if uot_ver == 0 {
-        return ProbeItem {
-            ok: false,
-            latency_ms: 0,
-            detail: "UoT 已关闭".to_string(),
-        };
-    }
-    let t0 = Instant::now();
-    let dst = TargetAddr::Ip(SocketAddr::new(IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1)), 53));
-    let mut conn = match UotConn::dial_connected(socks, uot_ver, dst.clone(), Duration::from_secs(6)).await {
-        Ok(c) => c,
-        Err(e) => {
-            return ProbeItem {
-                ok: false,
-                latency_ms: 0,
-                detail: e.to_string(),
-            }
-        }
-    };
-    let q = build_query(0x2468, "cloudflare.com", QTYPE_A);
-    if let Err(e) = conn.send_packet(&dst, &q).await {
-        return ProbeItem {
-            ok: false,
-            latency_ms: 0,
-            detail: e.to_string(),
-        };
-    }
-    match tokio::time::timeout(Duration::from_secs(5), conn.recv_packet()).await {
-        Ok(Ok((_, resp))) if resp.len() >= 12 && resp[0] == 0x24 && resp[1] == 0x68 => ProbeItem {
-            ok: true,
-            latency_ms: t0.elapsed().as_millis() as u64,
-            detail: format!("UoT v{uot_ver} 1.1.1.1:53 OK"),
-        },
-        Ok(Ok(_)) => ProbeItem {
-            ok: false,
-            latency_ms: 0,
-            detail: "无效 DNS 回包".to_string(),
-        },
-        Ok(Err(e)) => ProbeItem {
-            ok: false,
-            latency_ms: 0,
-            detail: e.to_string(),
-        },
-        Err(_) => ProbeItem {
-            ok: false,
-            latency_ms: 0,
-            detail: "UoT 探测超时".to_string(),
-        },
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::router::Action;
+    use std::net::Ipv4Addr;
 
     #[tokio::test]
     async fn test_live_mode_switch_preserves_resolved_public_server_ips() {
         let dir = std::env::temp_dir().join(format!(
             "naive_ctrl_srvip_{}_{}",
             std::process::id(),
-            std::time::SystemTime::now()
+            SystemTime::now()
                 .duration_since(SystemTime::UNIX_EPOCH)
                 .unwrap()
                 .as_nanos()
@@ -1096,7 +654,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!(
             "naive_ctrl_rev_{}_{}",
             std::process::id(),
-            std::time::SystemTime::now()
+            SystemTime::now()
                 .duration_since(SystemTime::UNIX_EPOCH)
                 .unwrap()
                 .as_nanos()
@@ -1158,78 +716,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    #[tokio::test]
-    async fn test_collect_tun_bypass_ips_deduplicates_and_filters_private_and_fakeip() {
-        let dir = std::env::temp_dir().join(format!(
-            "naive_ctrl_bypass_{}_{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(SystemTime::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        let ctrl = EngineController::new(dir.clone());
-        let primary = crate::config::NodeConfig {
-            id: "n-primary".into(),
-            remark: "Primary".into(),
-            protocol: "https".into(),
-            server: "203.0.113.10".into(),
-            port: 443,
-            username: String::new(),
-            password: String::new(),
-            padding: true,
-            uot_version: 2,
-            insecure_concurrency: 1,
-            extra_headers: String::new(),
-            host_resolver_ip: "198.51.100.20".into(),
-            no_post_quantum: false,
-        };
-        let backup = crate::config::NodeConfig {
-            id: "n-backup".into(),
-            remark: "Backup".into(),
-            protocol: "https".into(),
-            server: "203.0.113.10".into(), // duplicate of primary
-            port: 443,
-            username: String::new(),
-            password: String::new(),
-            padding: true,
-            uot_version: 2,
-            insecure_concurrency: 1,
-            extra_headers: String::new(),
-            host_resolver_ip: "192.168.1.1".into(), // private -> must be excluded
-            no_post_quantum: false,
-        };
-        ctrl.update_config(|c| {
-            c.nodes = vec![primary, backup];
-            c.active_node_id = "n-primary".into();
-            c.backup_node_id = "n-backup".into();
-            c.dns.cn_servers = vec![
-                "223.5.5.5:53".into(),
-                "119.29.29.29".into(),
-                "223.5.5.5".into(),      // duplicate
-                "127.0.0.1:5353".into(), // loopback -> excluded
-                "198.18.0.5:53".into(),  // FakeIP -> excluded
-                "172.19.0.2:53".into(),  // private TUN IP -> excluded
-                "[2400:3200::1]:53".into(),
-            ];
-        })
-        .unwrap();
-
-        let ips = ctrl.collect_tun_bypass_ips().await;
-        assert_eq!(
-            ips,
-            vec![
-                "198.51.100.20".parse::<IpAddr>().unwrap(),
-                "203.0.113.10".parse::<IpAddr>().unwrap(),
-                "223.5.5.5".parse::<IpAddr>().unwrap(),
-                "119.29.29.29".parse::<IpAddr>().unwrap(),
-                "2400:3200::1".parse::<IpAddr>().unwrap(),
-            ]
-        );
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
     #[cfg(unix)]
     #[tokio::test]
     async fn test_start_with_tun_opts_propagates_outbound_ifindex_and_so_mark() {
@@ -1238,7 +724,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!(
             "naive_ctrl_tunopts_{}_{}",
             std::process::id(),
-            std::time::SystemTime::now()
+            SystemTime::now()
                 .duration_since(SystemTime::UNIX_EPOCH)
                 .unwrap()
                 .as_nanos()
@@ -1248,8 +734,8 @@ mod tests {
         std::fs::write(&script, "#!/bin/sh\nsleep 30\n").unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
 
-        let mixed_port = allocate_ephemeral_port().unwrap();
-        let primary_socks_port = allocate_ephemeral_port().unwrap();
+        let mixed_port = probe::allocate_ephemeral_port().unwrap();
+        let primary_socks_port = probe::allocate_ephemeral_port().unwrap();
 
         ctrl.update_config(|c| {
             c.naive_bin_path = script.to_string_lossy().into_owned();

@@ -2,7 +2,7 @@
 
 mod sysproxy;
 mod tray;
-mod tun_desktop;
+mod tun;
 
 use naive_core::config::{default_data_dir, ProxyMode, RoutingMode};
 use naive_core::controller::EngineController;
@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tray::TrayHandles;
 use tray_icon::menu::MenuEvent;
-use tun_desktop::{open_desktop_tun, DesktopTunGuard, DesktopTunOpen};
+use tun::{open_desktop_tun, DesktopTunGuard, DesktopTunOpen};
 
 type GuiSlot = Rc<RefCell<Option<(MainWindow, slint::Timer)>>>;
 
@@ -586,7 +586,7 @@ fn main() {
     // keeping the elevated helper ultra-tiny (~2 MB RSS) with zero GUI initialization.
     let args: Vec<String> = std::env::args().collect();
     if args.get(1).map(String::as_str) == Some("--tun-helper") {
-        let code = tun_desktop::run_tun_helper_cli(&args);
+        let code = tun::run_tun_helper_cli(&args);
         std::process::exit(code);
     }
 

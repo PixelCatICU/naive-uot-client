@@ -1,0 +1,300 @@
+import { ComboBox, TextEdit } from "std-widgets.slint";
+import { StudioTheme } from "../theme.slint";
+import { GroupedCard, Hairline, MacButton, MiniBadge, StatTile } from "../components.slint";
+
+export component DataTab inherits VerticalLayout {
+    in property <bool> compact: false;
+    in property <bool> proxy-running: false;
+    in property <bool> naive-running: false;
+    in property <string> proxy-mode: "";
+    in property <string> stat-upload: "0 B";
+    in property <string> stat-download: "0 B";
+    in property <string> stat-conns: "";
+    in property <string> stat-uptime: "0s";
+    in property <string> active-node-label: "";
+    in property <string> failover-label: "";
+    in property <string> naive-version: "";
+
+    in property <string> probe-cn: "未测";
+    in property <string> probe-tcp: "未测";
+    in property <string> probe-uot: "未测";
+    in property <int> probe-cn-level: 0;
+    in property <int> probe-tcp-level: 0;
+    in property <int> probe-uot-level: 0;
+
+    in-out property <int> log-tab;
+    in property <string> log-text: "";
+
+    callback run-probe();
+    callback switch-log-tab(int);
+    callback clear-logs();
+
+    alignment: start;
+    spacing: 10px;
+
+    // 1. Compact 4-Tile Telemetry Strip (4-col desktop / 2x2 mobile)
+    if !root.compact: HorizontalLayout {
+        spacing: 8px;
+        StatTile {
+            label: "上传流量 ↑";
+            value: root.stat-upload;
+            sub: root.proxy-running ? "通道活跃" : "待机";
+            value-color: StudioTheme.text-primary;
+        }
+        StatTile {
+            label: "下载流量 ↓";
+            value: root.stat-download;
+            sub: root.proxy-mode;
+            value-color: StudioTheme.green;
+        }
+        StatTile {
+            label: "连接与时长";
+            value: root.stat-conns;
+            sub: "时长: " + root.stat-uptime;
+        }
+        StatTile {
+            label: "节点与内核";
+            value: root.active-node-label;
+            sub: root.failover-label + " · " + root.naive-version;
+            value-color: root.naive-running ? StudioTheme.text-primary : StudioTheme.text-secondary;
+        }
+    }
+
+    if root.compact: VerticalLayout {
+        spacing: 8px;
+        HorizontalLayout {
+            spacing: 8px;
+            StatTile {
+                label: "上传流量 ↑";
+                value: root.stat-upload;
+                sub: root.proxy-running ? "通道活跃" : "待机";
+                value-color: StudioTheme.text-primary;
+            }
+            StatTile {
+                label: "下载流量 ↓";
+                value: root.stat-download;
+                sub: root.proxy-mode;
+                value-color: StudioTheme.green;
+            }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            StatTile {
+                label: "连接与时长";
+                value: root.stat-conns;
+                sub: "时长: " + root.stat-uptime;
+            }
+            StatTile {
+                label: "节点与内核";
+                value: root.active-node-label;
+                sub: root.failover-label + " · " + root.naive-version;
+                value-color: root.naive-running ? StudioTheme.text-primary : StudioTheme.text-secondary;
+            }
+        }
+    }
+
+    // 2. Compact Single-Card 3-Way Probe Strip (inline on desktop)
+    if !root.compact: GroupedCard {
+        HorizontalLayout {
+            padding-left: 12px;
+            padding-right: 10px;
+            padding-top: 8px;
+            padding-bottom: 8px;
+            spacing: 10px;
+
+            VerticalLayout {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                spacing: 3px;
+                Text {
+                    text: "国内直连";
+                    color: StudioTheme.text-secondary;
+                    font-size: 10.5px;
+                    font-weight: 600;
+                }
+                HorizontalLayout {
+                    MiniBadge {
+                        label: root.probe-cn;
+                        text-color: StudioTheme.latency-color(root.probe-cn-level);
+                        bg-color: StudioTheme.latency-bg(root.probe-cn-level);
+                    }
+                    Rectangle { horizontal-stretch: 1; background: transparent; }
+                }
+            }
+
+            Rectangle { width: 1px; background: StudioTheme.divider; }
+
+            VerticalLayout {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                spacing: 3px;
+                Text {
+                    text: "代理 TCP";
+                    color: StudioTheme.text-secondary;
+                    font-size: 10.5px;
+                    font-weight: 600;
+                }
+                HorizontalLayout {
+                    MiniBadge {
+                        label: root.probe-tcp;
+                        text-color: StudioTheme.latency-color(root.probe-tcp-level);
+                        bg-color: StudioTheme.latency-bg(root.probe-tcp-level);
+                    }
+                    Rectangle { horizontal-stretch: 1; background: transparent; }
+                }
+            }
+
+            Rectangle { width: 1px; background: StudioTheme.divider; }
+
+            VerticalLayout {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                spacing: 3px;
+                Text {
+                    text: "代理 UoT";
+                    color: StudioTheme.text-secondary;
+                    font-size: 10.5px;
+                    font-weight: 600;
+                }
+                HorizontalLayout {
+                    MiniBadge {
+                        label: root.probe-uot;
+                        text-color: StudioTheme.latency-color(root.probe-uot-level);
+                        bg-color: StudioTheme.latency-bg(root.probe-uot-level);
+                    }
+                    Rectangle { horizontal-stretch: 1; background: transparent; }
+                }
+            }
+
+            VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 0;
+                MacButton {
+                    label: "三路诊断";
+                    primary: true;
+                    small: true;
+                    clicked => { root.run-probe(); }
+                }
+            }
+        }
+    }
+
+    if root.compact: GroupedCard {
+        VerticalLayout {
+            Rectangle {
+                background: StudioTheme.card-inset;
+                HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 10px;
+                    padding-top: 6px;
+                    padding-bottom: 6px;
+                    spacing: 8px;
+                    Text {
+                        text: "三路连通性诊断";
+                        color: StudioTheme.text-secondary;
+                        font-size: 11.5px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                    }
+                    MacButton {
+                        label: "三路诊断";
+                        primary: true;
+                        small: true;
+                        clicked => { root.run-probe(); }
+                    }
+                }
+            }
+            Rectangle { height: 1px; background: StudioTheme.divider; }
+            HorizontalLayout {
+                padding-left: 12px;
+                padding-right: 12px;
+                padding-top: 8px;
+                padding-bottom: 8px;
+                Text { text: "国内直连"; color: StudioTheme.text-primary; font-size: 12.5px; vertical-alignment: center; horizontal-stretch: 1; }
+                MiniBadge { label: root.probe-cn; text-color: StudioTheme.latency-color(root.probe-cn-level); bg-color: StudioTheme.latency-bg(root.probe-cn-level); }
+            }
+            Hairline {}
+            HorizontalLayout {
+                padding-left: 12px;
+                padding-right: 12px;
+                padding-top: 8px;
+                padding-bottom: 8px;
+                Text { text: "代理 TCP"; color: StudioTheme.text-primary; font-size: 12.5px; vertical-alignment: center; horizontal-stretch: 1; }
+                MiniBadge { label: root.probe-tcp; text-color: StudioTheme.latency-color(root.probe-tcp-level); bg-color: StudioTheme.latency-bg(root.probe-tcp-level); }
+            }
+            Hairline {}
+            HorizontalLayout {
+                padding-left: 12px;
+                padding-right: 12px;
+                padding-top: 8px;
+                padding-bottom: 8px;
+                Text { text: "代理 UoT"; color: StudioTheme.text-primary; font-size: 12.5px; vertical-alignment: center; horizontal-stretch: 1; }
+                MiniBadge { label: root.probe-uot; text-color: StudioTheme.latency-color(root.probe-uot-level); bg-color: StudioTheme.latency-bg(root.probe-uot-level); }
+            }
+        }
+    }
+
+    // 3. Logs Card with Inline Header ComboBox Filter + 清空
+    GroupedCard {
+        VerticalLayout {
+            Rectangle {
+                background: StudioTheme.card-inset;
+                HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 10px;
+                    padding-top: 6px;
+                    padding-bottom: 6px;
+                    spacing: 8px;
+
+                    Text {
+                        text: "运行日志";
+                        color: StudioTheme.text-primary;
+                        font-size: 12.5px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                    }
+
+                    VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 0;
+                        ComboBox {
+                            width: 104px;
+                            height: 26px;
+                            model: ["全部", "路由", "DNS", "Naive", "系统"];
+                            current-index <=> root.log-tab;
+                            selected => {
+                                root.switch-log-tab(self.current-index);
+                            }
+                        }
+                    }
+
+                    VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 0;
+                        MacButton {
+                            label: "清空";
+                            danger: true;
+                            small: true;
+                            clicked => { root.clear-logs(); }
+                        }
+                    }
+                }
+            }
+
+            Rectangle { height: 1px; background: StudioTheme.divider; }
+
+            VerticalLayout {
+                padding: 8px;
+                TextEdit {
+                    height: root.compact ? 250px : 265px;
+                    min-width: 0px;
+                    read-only: true;
+                    font-size: 11px;
+                    text: root.log-text;
+                }
+            }
+        }
+    }
+}

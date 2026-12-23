@@ -1,0 +1,531 @@
+import { ComboBox, LineEdit } from "std-widgets.slint";
+import { NodeRow, StudioTheme } from "../theme.slint";
+import {
+    GroupedCard,
+    Hairline,
+    IconBolt,
+    IconGlobe,
+    IconInfoCircle,
+    MacButton,
+    MacSwitch,
+    MiniBadge,
+    RadioDot,
+} from "../components.slint";
+import { NodeFormDrawer } from "./node_drawer.slint";
+
+export component HomeTab inherits VerticalLayout {
+    in property <bool> compact: false;
+    in property <bool> is-android: false;
+    in property <bool> proxy-running: false;
+    in property <string> active-node-label: "";
+    in property <string> failover-label: "";
+    in property <string> traffic-summary: "";
+    in-out property <int> routing-mode-idx;
+
+    in-out property <bool> qr-visible;
+    in property <string> qr-title: "";
+    in property <string> qr-uri: "";
+    in property <image> qr-image;
+
+    in-out property <bool> show-add-drawer;
+    in-out property <int> add-drawer-mode;
+    in-out property <string> editing-node-id;
+    in-out property <string> selected-detail-id;
+    in property <bool> testing-all-nodes: false;
+    in property <string> batch-test-status: "";
+
+    in property <[NodeRow]> nodes: [];
+    in-out property <string> import-text;
+    in-out property <string> form-remark;
+    in-out property <string> form-port;
+    in-out property <string> form-server;
+    in-out property <string> form-username;
+    in-out property <string> form-password;
+    in-out property <string> form-protocol;
+    in-out property <int> form-protocol-idx;
+    in-out property <string> form-uot;
+    in-out property <int> form-uot-idx;
+    in-out property <bool> form-padding;
+    in-out property <int> form-concurrency-idx;
+    in-out property <bool> form-no-pq;
+    in-out property <string> form-host-ip;
+
+    callback toggle-master();
+    callback select-routing-mode(string);
+    callback cancel-edit-node();
+    callback scan-qr-android();
+    callback import-nodes-batch();
+    callback add-manual-node();
+    callback test-all-nodes();
+    callback select-primary-node(string);
+    callback test-node(string);
+    callback edit-node(string);
+    callback select-backup-node(string);
+    callback show-node-qr(string);
+    callback delete-node(string);
+
+    alignment: start;
+    spacing: 10px;
+
+    // 1. Crisp Hero Master Card
+    GroupedCard {
+        border-color: root.proxy-running ? StudioTheme.green-border : StudioTheme.border;
+        HorizontalLayout {
+            padding-left: 12px;
+            padding-right: 12px;
+            padding-top: 10px;
+            padding-bottom: 10px;
+            spacing: 10px;
+
+            VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 22px;
+                    height: 22px;
+                    border-radius: 11px;
+                    background: root.proxy-running ? StudioTheme.green-soft : StudioTheme.badge-neutral;
+
+                    Rectangle {
+                        x: 6.5px;
+                        y: 6.5px;
+                        width: 9px;
+                        height: 9px;
+                        border-radius: 4.5px;
+                        background: root.proxy-running ? StudioTheme.green : StudioTheme.text-tertiary;
+                    }
+                }
+            }
+
+            VerticalLayout {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                spacing: 2px;
+
+                HorizontalLayout {
+                    spacing: 7px;
+                    Text {
+                        text: root.proxy-running ? "已连接" : "未连接";
+                        color: StudioTheme.text-primary;
+                        font-size: 14px;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                        horizontal-stretch: 0;
+                    }
+                    Text {
+                        text: root.active-node-label;
+                        color: StudioTheme.text-secondary;
+                        font-size: 12.5px;
+                        font-weight: 500;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        overflow: elide;
+                    }
+                    if root.proxy-running && root.failover-label == "备用节点接管": VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 0;
+                        MiniBadge {
+                            label: "备用接管";
+                            text-color: StudioTheme.amber;
+                            bg-color: StudioTheme.amber-soft;
+                        }
+                    }
+                }
+
+                Text {
+                    text: root.traffic-summary;
+                    color: StudioTheme.text-tertiary;
+                    font-size: 11px;
+                    font-weight: 500;
+                    overflow: elide;
+                }
+            }
+
+            VerticalLayout {
+                alignment: center;
+                MacSwitch {
+                    checked: root.proxy-running;
+                    controlled: true;
+                    toggled => { root.toggle-master(); }
+                }
+            }
+        }
+    }
+
+    // 2. Single Compact Global Routing Select Card
+    GroupedCard {
+        HorizontalLayout {
+            padding-left: 12px;
+            padding-right: 12px;
+            padding-top: 8px;
+            padding-bottom: 8px;
+            spacing: 10px;
+
+            VerticalLayout {
+                alignment: center;
+                IconGlobe { tint: StudioTheme.accent; }
+            }
+            Text {
+                text: "全局路由";
+                color: StudioTheme.text-primary;
+                font-size: 12.5px;
+                font-weight: 500;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+                overflow: elide;
+            }
+            VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 0;
+                ComboBox {
+                    width: root.compact ? 142px : 156px;
+                    height: 28px;
+                    model: ["绕过大陆", "全局上网", "仅代理外网", "仅绕过大陆IP", "纯自定义", "仅本地端口"];
+                    current-index <=> root.routing-mode-idx;
+                    selected => {
+                        root.select-routing-mode(StudioTheme.index-to-routing-mode(self.current-index));
+                    }
+                }
+            }
+        }
+    }
+
+    // 3. QR Code Share Modal Card (inline when active)
+    if root.qr-visible: GroupedCard {
+        border-color: StudioTheme.accent-border;
+        VerticalLayout {
+            padding: 12px;
+            spacing: 10px;
+
+            HorizontalLayout {
+                spacing: 8px;
+                Text {
+                    text: "节点二维码 · " + root.qr-title;
+                    color: StudioTheme.text-primary;
+                    font-size: 12.5px;
+                    font-weight: 600;
+                    horizontal-stretch: 1;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                MacButton {
+                    label: "关闭";
+                    small: true;
+                    clicked => { root.qr-visible = false; }
+                }
+            }
+
+            HorizontalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 184px;
+                    height: 184px;
+                    border-radius: 9px;
+                    border-width: 1px;
+                    border-color: StudioTheme.border;
+                    background: #ffffff;
+                    Image {
+                        x: 9px;
+                        y: 9px;
+                        width: parent.width - 18px;
+                        height: parent.height - 18px;
+                        source: root.qr-image;
+                    }
+                }
+            }
+
+            LineEdit {
+                text: root.qr-uri;
+                read-only: true;
+                min-width: 0px;
+            }
+        }
+    }
+
+    // 4. Collapsible + 添加 / 编辑 / 批量导入节点 Drawer
+    if root.show-add-drawer: NodeFormDrawer {
+        compact: root.compact;
+        is-android: root.is-android;
+        show-add-drawer <=> root.show-add-drawer;
+        add-drawer-mode <=> root.add-drawer-mode;
+        editing-node-id <=> root.editing-node-id;
+        import-text <=> root.import-text;
+        form-remark <=> root.form-remark;
+        form-port <=> root.form-port;
+        form-server <=> root.form-server;
+        form-username <=> root.form-username;
+        form-password <=> root.form-password;
+        form-protocol <=> root.form-protocol;
+        form-protocol-idx <=> root.form-protocol-idx;
+        form-uot <=> root.form-uot;
+        form-uot-idx <=> root.form-uot-idx;
+        form-padding <=> root.form-padding;
+        form-concurrency-idx <=> root.form-concurrency-idx;
+        form-no-pq <=> root.form-no-pq;
+        form-host-ip <=> root.form-host-ip;
+        cancel-edit-node => { root.cancel-edit-node(); }
+        scan-qr-android => { root.scan-qr-android(); }
+        import-nodes-batch => { root.import-nodes-batch(); }
+        add-manual-node => { root.add-manual-node(); }
+    }
+
+    // 5. 本地节点 (Local Nodes) Tight Grouped List
+    HorizontalLayout {
+        padding-left: 3px;
+        padding-right: 3px;
+        spacing: 8px;
+
+        Text {
+            text: "本地节点 (" + root.nodes.length + ")";
+            color: StudioTheme.text-secondary;
+            font-size: 11.5px;
+            font-weight: 600;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+        }
+
+        if !root.compact && root.batch-test-status != "": Text {
+            text: root.batch-test-status;
+            color: root.testing-all-nodes ? StudioTheme.text-primary : StudioTheme.text-tertiary;
+            font-size: 11px;
+            font-weight: 500;
+            vertical-alignment: center;
+            horizontal-stretch: 0;
+        }
+
+        // Mobile-only batch test button (Desktop uses the single toolbar button)
+        if root.compact: Rectangle {
+            height: 22px;
+            horizontal-stretch: 0;
+            border-radius: 5px;
+            background: mob-test-ta.has-hover ? StudioTheme.accent-soft : transparent;
+            mob-test-ta := TouchArea {
+                enabled: !root.testing-all-nodes;
+                clicked => { root.test-all-nodes(); }
+            }
+            HorizontalLayout {
+                padding-left: 6px;
+                padding-right: 6px;
+                spacing: 4px;
+                VerticalLayout {
+                    alignment: center;
+                    IconBolt { tint: StudioTheme.accent; }
+                }
+                Text {
+                    text: root.testing-all-nodes ? "测速中..." : "测速";
+                    color: StudioTheme.accent;
+                    font-size: 11.5px;
+                    font-weight: 500;
+                    vertical-alignment: center;
+                }
+            }
+        }
+    }
+
+    GroupedCard {
+        VerticalLayout {
+            alignment: start;
+            if root.nodes.length == 0: VerticalLayout {
+                padding: 20px;
+                spacing: 8px;
+                alignment: center;
+                Text {
+                    text: "暂无可用节点";
+                    color: StudioTheme.text-primary;
+                    font-size: 13px;
+                    font-weight: 600;
+                    horizontal-alignment: center;
+                }
+                Text {
+                    text: "点击右上角「+ 添加」导入链接、扫码或手动填写节点";
+                    color: StudioTheme.text-secondary;
+                    font-size: 11.5px;
+                    wrap: word-wrap;
+                    horizontal-alignment: center;
+                }
+                HorizontalLayout {
+                    alignment: center;
+                    MacButton {
+                        label: "+ 添加节点";
+                        primary: true;
+                        small: true;
+                        clicked => { root.show-add-drawer = true; }
+                    }
+                }
+            }
+
+            for node[idx] in root.nodes: VerticalLayout {
+                if idx > 0: Hairline { inset-left: 36px; }
+
+                Rectangle {
+                    background: node.is-active
+                        ? StudioTheme.accent-row
+                        : (node-ta.has-hover ? StudioTheme.card-hover : transparent);
+
+                    HorizontalLayout {
+                        padding-left: 12px;
+                        padding-right: 8px;
+                        padding-top: 7px;
+                        padding-bottom: 7px;
+                        spacing: 8px;
+
+                        Rectangle {
+                            horizontal-stretch: 1;
+                            min-width: 0px;
+                            background: transparent;
+
+                            node-ta := TouchArea {
+                                clicked => { root.select-primary-node(node.id); }
+                            }
+
+                            HorizontalLayout {
+                                spacing: 9px;
+
+                                VerticalLayout {
+                                    alignment: center;
+                                    RadioDot { selected: node.is-active; }
+                                }
+
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    min-width: 0px;
+                                    alignment: center;
+                                    spacing: 2px;
+
+                                    Text {
+                                        text: node.remark;
+                                        color: StudioTheme.text-primary;
+                                        font-size: 12.5px;
+                                        font-weight: 600;
+                                        overflow: elide;
+                                    }
+
+                                    HorizontalLayout {
+                                        spacing: 5px;
+                                        Text {
+                                            text: node.endpoint;
+                                            color: StudioTheme.text-secondary;
+                                            font-size: 11px;
+                                            vertical-alignment: center;
+                                            min-width: 0px;
+                                            horizontal-stretch: 0;
+                                            overflow: elide;
+                                        }
+                                        MiniBadge {
+                                            label: node.protocol;
+                                            text-color: StudioTheme.badge-neutral-text;
+                                            bg-color: StudioTheme.badge-neutral;
+                                        }
+                                        MiniBadge {
+                                            label: node.uot;
+                                            text-color: StudioTheme.badge-neutral-text;
+                                            bg-color: StudioTheme.badge-neutral;
+                                        }
+                                        if node.concurrency-badge != "": MiniBadge {
+                                            label: node.concurrency-badge;
+                                            text-color: StudioTheme.green;
+                                            bg-color: StudioTheme.green-soft;
+                                        }
+                                        if node.is-backup: MiniBadge {
+                                            label: "备用";
+                                            text-color: StudioTheme.amber;
+                                            bg-color: StudioTheme.amber-soft;
+                                        }
+                                        Rectangle {
+                                            horizontal-stretch: 1;
+                                            min-width: 0px;
+                                            background: transparent;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            horizontal-stretch: 0;
+                            spacing: 5px;
+                            if node.latency != "": VerticalLayout {
+                                alignment: center;
+                                horizontal-stretch: 0;
+                                MiniBadge {
+                                    label: node.latency;
+                                    text-color: StudioTheme.latency-color(node.latency-level);
+                                    bg-color: StudioTheme.latency-bg(node.latency-level);
+                                }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                horizontal-stretch: 0;
+                                IconInfoCircle {
+                                    active: root.selected-detail-id == node.id;
+                                    clicked => {
+                                        root.selected-detail-id =
+                                            root.selected-detail-id == node.id ? "" : node.id;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Inline expanded single-node action bar
+                if root.selected-detail-id == node.id: Rectangle {
+                    background: StudioTheme.card-inset;
+                    VerticalLayout {
+                        Rectangle { height: 1px; background: StudioTheme.divider; }
+                        if !root.compact: HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            padding-top: 6px;
+                            padding-bottom: 6px;
+                            spacing: 6px;
+
+                            MacButton { label: "测速"; small: true; horizontal-stretch: 1; clicked => { root.test-node(node.id); } }
+                            MacButton { label: "编辑"; small: true; horizontal-stretch: 1; clicked => { root.edit-node(node.id); } }
+                            MacButton { label: node.is-backup ? "已设备用" : "设为备用"; small: true; horizontal-stretch: 1; clicked => { root.select-backup-node(node.id); } }
+                            MacButton { label: "二维码"; small: true; horizontal-stretch: 1; clicked => { root.show-node-qr(node.id); } }
+                            MacButton {
+                                label: "删除";
+                                small: true;
+                                danger: true;
+                                horizontal-stretch: 1;
+                                clicked => {
+                                    root.selected-detail-id = "";
+                                    root.delete-node(node.id);
+                                }
+                            }
+                        }
+                        if root.compact: VerticalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            padding-top: 6px;
+                            padding-bottom: 6px;
+                            spacing: 6px;
+
+                            HorizontalLayout {
+                                spacing: 6px;
+                                MacButton { label: "编辑"; small: true; horizontal-stretch: 1; clicked => { root.edit-node(node.id); } }
+                                MacButton { label: "测速"; small: true; horizontal-stretch: 1; clicked => { root.test-node(node.id); } }
+                                MacButton { label: node.is-backup ? "已设备用" : "设为备用"; small: true; horizontal-stretch: 1; clicked => { root.select-backup-node(node.id); } }
+                            }
+                            HorizontalLayout {
+                                spacing: 6px;
+                                MacButton { label: "二维码"; small: true; horizontal-stretch: 1; clicked => { root.show-node-qr(node.id); } }
+                                MacButton {
+                                    label: "删除";
+                                    small: true;
+                                    danger: true;
+                                    horizontal-stretch: 1;
+                                    clicked => {
+                                        root.selected-detail-id = "";
+                                        root.delete-node(node.id);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

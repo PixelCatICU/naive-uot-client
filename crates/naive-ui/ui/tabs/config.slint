@@ -1,0 +1,370 @@
+import { ComboBox, LineEdit, TextEdit } from "std-widgets.slint";
+import { RuleRow, StudioTheme } from "../theme.slint";
+import { GroupedCard, Hairline, IconChevron, MacButton } from "../components.slint";
+
+export component ConfigTab inherits VerticalLayout {
+    in property <bool> compact: false;
+    in property <string> routing-mode: "bypass-cn";
+    in-out property <int> routing-mode-idx;
+    in property <string> rule-summary: "";
+    in property <[RuleRow]> rule-rows: [];
+
+    in-out property <int> custom-rule-tab;
+    in-out property <string> custom-direct;
+    in-out property <string> custom-proxy;
+    in-out property <string> custom-block;
+    in-out property <bool> remote-urls-open;
+    in-out property <string> remote-whitelist-url;
+    in-out property <string> remote-blacklist-url;
+    in-out property <string> remote-blocklist-url;
+
+    callback select-routing-mode(string);
+    callback reload-rules();
+    callback update-all-rules();
+    callback update-single-rule(string);
+    callback rollback-single-rule(string);
+    callback save-custom-rules();
+
+    alignment: start;
+    spacing: 10px;
+
+    // 1. Single Compact Routing Mode Select Card
+    GroupedCard {
+        VerticalLayout {
+            HorizontalLayout {
+                padding-left: 12px;
+                padding-right: 12px;
+                padding-top: 9px;
+                padding-bottom: 9px;
+                spacing: 8px;
+
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    spacing: 2px;
+                    alignment: center;
+                    Text {
+                        text: "当前路由模式";
+                        color: StudioTheme.text-primary;
+                        font-size: 12.5px;
+                        font-weight: 600;
+                    }
+                    Text {
+                        text: StudioTheme.routing-mode-desc(root.routing-mode);
+                        color: StudioTheme.text-secondary;
+                        font-size: 11px;
+                        wrap: word-wrap;
+                    }
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    horizontal-stretch: 0;
+                    ComboBox {
+                        width: root.compact ? 132px : 148px;
+                        height: 28px;
+                        model: ["绕过大陆", "全局上网", "仅代理外网", "仅绕过大陆IP", "纯自定义", "仅本地端口"];
+                        current-index <=> root.routing-mode-idx;
+                        selected => {
+                            root.select-routing-mode(StudioTheme.index-to-routing-mode(self.current-index));
+                        }
+                    }
+                }
+
+                if !root.compact: VerticalLayout {
+                    alignment: center;
+                    horizontal-stretch: 0;
+                    MacButton {
+                        label: "热重载";
+                        small: true;
+                        clicked => { root.reload-rules(); }
+                    }
+                }
+            }
+
+            Rectangle { height: 1px; background: StudioTheme.divider; }
+
+            Rectangle {
+                background: StudioTheme.card-inset;
+                HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    padding-top: 6px;
+                    padding-bottom: 6px;
+                    spacing: 8px;
+                    Text {
+                        text: root.rule-summary;
+                        color: StudioTheme.text-secondary;
+                        font-size: 11px;
+                        wrap: word-wrap;
+                        horizontal-stretch: 1;
+                        vertical-alignment: center;
+                    }
+                    if root.compact: MacButton {
+                        label: "热重载";
+                        small: true;
+                        clicked => { root.reload-rules(); }
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Compact 8 Remote Rulesets List
+    HorizontalLayout {
+        padding-left: 3px;
+        padding-right: 3px;
+        spacing: 8px;
+        Text {
+            text: "远程规则库 (热重载不断网)";
+            color: StudioTheme.text-secondary;
+            font-size: 11.5px;
+            font-weight: 600;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+            overflow: elide;
+        }
+        MacButton {
+            label: "更新全部";
+            primary: true;
+            small: true;
+            clicked => { root.update-all-rules(); }
+        }
+    }
+
+    GroupedCard {
+        VerticalLayout {
+            for r[idx] in root.rule-rows: VerticalLayout {
+                if idx > 0: Hairline {}
+
+                // Single-line compact desktop row
+                if !root.compact: HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 10px;
+                    padding-top: 7px;
+                    padding-bottom: 7px;
+                    spacing: 8px;
+
+                    Text {
+                        text: r.label;
+                        color: StudioTheme.text-primary;
+                        font-size: 12px;
+                        font-weight: 500;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        overflow: elide;
+                    }
+                    Text {
+                        text: r.entries + " 条 · " + r.updated-at;
+                        color: StudioTheme.text-tertiary;
+                        font-size: 10.5px;
+                        vertical-alignment: center;
+                        horizontal-stretch: 0;
+                    }
+                    HorizontalLayout {
+                        spacing: 5px;
+                        horizontal-stretch: 0;
+                        VerticalLayout {
+                            alignment: center;
+                            MacButton {
+                                label: "更新";
+                                small: true;
+                                clicked => { root.update-single-rule(r.key); }
+                            }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            MacButton {
+                                label: "回滚";
+                                small: true;
+                                enabled: r.has-backup;
+                                clicked => { root.rollback-single-rule(r.key); }
+                            }
+                        }
+                    }
+                }
+
+                // Compact mobile row
+                if root.compact: VerticalLayout {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    padding-top: 7px;
+                    padding-bottom: 7px;
+                    spacing: 6px;
+
+                    VerticalLayout {
+                        spacing: 1px;
+                        Text {
+                            text: r.label;
+                            color: StudioTheme.text-primary;
+                            font-size: 12.5px;
+                            font-weight: 500;
+                            wrap: word-wrap;
+                        }
+                        Text {
+                            text: "条目: " + r.entries + " · 更新: " + r.updated-at;
+                            color: StudioTheme.text-secondary;
+                            font-size: 10.5px;
+                            wrap: word-wrap;
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        MacButton {
+                            label: "更新";
+                            small: true;
+                            horizontal-stretch: 1;
+                            clicked => { root.update-single-rule(r.key); }
+                        }
+                        MacButton {
+                            label: "回滚";
+                            small: true;
+                            enabled: r.has-backup;
+                            horizontal-stretch: 1;
+                            clicked => { root.rollback-single-rule(r.key); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 3. Single Custom Rules Card (ComboBox selector + 1 shared TextEdit + Collapsible Remote URLs)
+    GroupedCard {
+        VerticalLayout {
+            HorizontalLayout {
+                padding-left: 12px;
+                padding-right: 12px;
+                padding-top: 8px;
+                padding-bottom: 8px;
+                spacing: 8px;
+
+                Text {
+                    text: "自定义规则";
+                    color: StudioTheme.text-primary;
+                    font-size: 12.5px;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                    overflow: elide;
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    horizontal-stretch: 0;
+                    ComboBox {
+                        width: root.compact ? 140px : 156px;
+                        height: 28px;
+                        model: ["强制直连 (direct)", "强制代理 (proxy)", "广告拦截 (block)"];
+                        current-index <=> root.custom-rule-tab;
+                    }
+                }
+            }
+
+            VerticalLayout {
+                padding-left: 12px;
+                padding-right: 12px;
+                padding-bottom: 10px;
+                spacing: 8px;
+
+                if root.custom-rule-tab == 0: TextEdit {
+                    height: 82px;
+                    min-width: 0px;
+                    text <=> root.custom-direct;
+                }
+                if root.custom-rule-tab == 1: TextEdit {
+                    height: 82px;
+                    min-width: 0px;
+                    text <=> root.custom-proxy;
+                }
+                if root.custom-rule-tab == 2: TextEdit {
+                    height: 82px;
+                    min-width: 0px;
+                    text <=> root.custom-block;
+                }
+            }
+
+            Hairline {}
+
+            // Collapsible Remote Custom Subscription URLs Disclosure Row
+            Rectangle {
+                background: remote-url-ta.has-hover ? StudioTheme.card-hover : transparent;
+                remote-url-ta := TouchArea {
+                    clicked => { root.remote-urls-open = !root.remote-urls-open; }
+                }
+                HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    padding-top: 8px;
+                    padding-bottom: 8px;
+                    spacing: 8px;
+
+                    Text {
+                        text: "远程自定义订阅 URL";
+                        color: StudioTheme.text-primary;
+                        font-size: 12px;
+                        font-weight: 500;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                        overflow: elide;
+                    }
+                    Text {
+                        text: (root.remote-whitelist-url != "" || root.remote-blacklist-url != "" || root.remote-blocklist-url != "")
+                            ? "已配置" : "可选";
+                        color: StudioTheme.text-tertiary;
+                        font-size: 11px;
+                        vertical-alignment: center;
+                        horizontal-stretch: 0;
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        IconChevron {
+                            tint: StudioTheme.text-tertiary;
+                            expanded: root.remote-urls-open;
+                        }
+                    }
+                }
+            }
+
+            if root.remote-urls-open: Rectangle {
+                background: StudioTheme.card-inset;
+                VerticalLayout {
+                    Rectangle { height: 1px; background: StudioTheme.divider; }
+                    VerticalLayout {
+                        padding: 10px;
+                        spacing: 7px;
+                        LineEdit { placeholder-text: "远程直连白名单 URL（留空禁用）"; text <=> root.remote-whitelist-url; min-width: 0px; }
+                        LineEdit { placeholder-text: "远程代理黑名单 URL（留空禁用）"; text <=> root.remote-blacklist-url; min-width: 0px; }
+                        LineEdit { placeholder-text: "远程屏蔽黑名单 URL（留空禁用）"; text <=> root.remote-blocklist-url; min-width: 0px; }
+                    }
+                }
+            }
+
+            Hairline {}
+
+            HorizontalLayout {
+                padding-left: 12px;
+                padding-right: 12px;
+                padding-top: 8px;
+                padding-bottom: 8px;
+                spacing: 8px;
+                if !root.compact: Text {
+                    text: "每行一条域名或 CIDR，保存后即时热重载";
+                    color: StudioTheme.text-tertiary;
+                    font-size: 11px;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                    overflow: elide;
+                }
+                MacButton {
+                    label: "保存并热重载";
+                    primary: true;
+                    small: true;
+                    horizontal-stretch: root.compact ? 1 : 0;
+                    clicked => { root.save-custom-rules(); }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,781 @@
+//! Windows UAC elevation, dynamic Wintun 0.14.1 FFI, `netsh`/route setup
+//! & `WindowsRouteCleanupGuard`, and cross-platform Windows quoting/route parsers.
+
+use std::path::Path;
+
+#[cfg(target_os = "windows")]
+use super::{
+    is_routable_bypass_v4, DesktopTunGuard, DesktopTunHandle, DesktopTunOpen, TUN_MTU_MAX,
+    TUN_MTU_MIN,
+};
+#[cfg(target_os = "windows")]
+use std::net::IpAddr;
+#[cfg(target_os = "windows")]
+use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(target_os = "windows")]
+use std::sync::Arc;
+#[cfg(target_os = "windows")]
+use tokio::sync::mpsc;
+
+// =============================================================================
+// Windows Quoting & Route Parsers (cross-platform testable)
+// =============================================================================
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct WindowsDefaultRoute {
+    gateway: String,
+    ifindex: u32,
+}
+
+fn encode_wide_null(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+/// Escape a single argument for Win32 `CommandLineToArgvW` / CRT command-line parsing.
+fn quote_windows_cmdline_arg(arg: &str) -> Result<String, String> {
+    if arg.bytes().any(|b| b < 0x20 || b == 0x7f) {
+        return Err("data_dir 路径包含非法控制字符".to_string());
+    }
+    let mut out = String::with_capacity(arg.len() + 2);
+    out.push('"');
+    let mut backslashes = 0usize;
+    for ch in arg.chars() {
+        match ch {
+            '\\' => backslashes += 1,
+            '"' => {
+                for _ in 0..(backslashes * 2 + 1) {
+                    out.push('\\');
+                }
+                out.push('"');
+                backslashes = 0;
+            }
+            _ => {
+                for _ in 0..backslashes {
+                    out.push('\\');
+                }
+                backslashes = 0;
+                out.push(ch);
+            }
+        }
+    }
+    // Double any trailing backslashes so they do not escape the closing quote.
+    for _ in 0..(backslashes * 2) {
+        out.push('\\');
+    }
+    out.push('"');
+    Ok(out)
+}
+
+fn format_windows_relaunch_args(data_dir: &Path) -> Result<String, String> {
+    let dir_str = data_dir
+        .to_str()
+        .ok_or_else(|| "数据目录路径包含非法 UTF-8 字符".to_string())?;
+    let quoted_dir = quote_windows_cmdline_arg(dir_str)?;
+    Ok(format!("--data-dir {quoted_dir} --auto-start"))
+}
+
+fn parse_windows_ps_default_route(output: &str) -> Option<WindowsDefaultRoute> {
+    for line in output.lines() {
+        let mut parts = line.split_whitespace();
+        let Some(gw) = parts.next() else { continue };
+        let Some(idx_str) = parts.next() else { continue };
+        if gw.parse::<std::net::Ipv4Addr>().is_err() {
+            continue;
+        }
+        let Ok(ifindex) = idx_str.parse::<u32>() else {
+            continue;
+        };
+        if ifindex != 0 {
+            return Some(WindowsDefaultRoute {
+                gateway: gw.to_string(),
+                ifindex,
+            });
+        }
+    }
+    None
+}
+
+fn parse_windows_route_print_default(output: &str) -> Option<WindowsDefaultRoute> {
+    let mut best: Option<(u32, String)> = None;
+    for line in output.lines() {
+        let tokens: Vec<&str> = line.split_whitespace().collect();
+        if tokens.len() >= 5
+            && tokens[0] == "0.0.0.0"
+            && tokens[1] == "0.0.0.0"
+            && tokens[2].parse::<std::net::Ipv4Addr>().is_ok()
+        {
+            let metric = tokens[4].parse::<u32>().unwrap_or(u32::MAX);
+            if best.as_ref().is_none_or(|(m, _)| metric < *m) {
+                best = Some((metric, tokens[2].to_string()));
+            }
+        }
+    }
+    best.map(|(_, gateway)| WindowsDefaultRoute {
+        gateway,
+        ifindex: 0,
+    })
+}
+
+// =============================================================================
+// Windows UAC Elevation + Wintun Native TUN Adapter
+// =============================================================================
+
+#[cfg(target_os = "windows")]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+#[cfg(target_os = "windows")]
+const WINTUN_ADAPTER_NAME: &str = "NaiveProxyUoT";
+
+#[cfg(target_os = "windows")]
+const WINTUN_RING_CAPACITY: u32 = 0x40_0000; // 4 MiB
+
+#[cfg(target_os = "windows")]
+#[repr(C)]
+struct WintunGuid {
+    data1: u32,
+    data2: u16,
+    data3: u16,
+    data4: [u8; 8],
+}
+
+#[cfg(target_os = "windows")]
+const NAIVE_WINTUN_GUID: WintunGuid = WintunGuid {
+    data1: 0x4e61_6976,
+    data2: 0x6555,
+    data3: 0x6f54,
+    data4: [0x90, 0x11, 0x01, 0x10, 0xde, 0xad, 0xbe, 0xef],
+};
+
+#[cfg(target_os = "windows")]
+#[repr(C)]
+struct TokenElevation {
+    token_is_elevated: u32,
+}
+
+#[cfg(target_os = "windows")]
+#[link(name = "kernel32")]
+extern "system" {
+    fn GetCurrentProcess() -> *mut std::ffi::c_void;
+    fn CloseHandle(h_object: *mut std::ffi::c_void) -> i32;
+    fn GetLastError() -> u32;
+    fn LoadLibraryW(lp_lib_file_name: *const u16) -> *mut std::ffi::c_void;
+    fn GetProcAddress(
+        h_module: *mut std::ffi::c_void,
+        lp_proc_name: *const u8,
+    ) -> *const std::ffi::c_void;
+    fn FreeLibrary(h_lib_module: *mut std::ffi::c_void) -> i32;
+    fn WaitForSingleObject(h_handle: *mut std::ffi::c_void, dw_milliseconds: u32) -> u32;
+}
+
+#[cfg(target_os = "windows")]
+#[link(name = "advapi32")]
+extern "system" {
+    fn OpenProcessToken(
+        process_handle: *mut std::ffi::c_void,
+        desired_access: u32,
+        token_handle: *mut *mut std::ffi::c_void,
+    ) -> i32;
+    fn GetTokenInformation(
+        token_handle: *mut std::ffi::c_void,
+        token_information_class: u32,
+        token_information: *mut std::ffi::c_void,
+        token_information_length: u32,
+        return_length: *mut u32,
+    ) -> i32;
+}
+
+#[cfg(target_os = "windows")]
+#[link(name = "shell32")]
+extern "system" {
+    fn ShellExecuteW(
+        hwnd: *mut std::ffi::c_void,
+        lp_operation: *const u16,
+        lp_file: *const u16,
+        lp_parameters: *const u16,
+        lp_directory: *const u16,
+        n_show_cmd: i32,
+    ) -> isize;
+}
+
+#[cfg(target_os = "windows")]
+fn is_windows_elevated() -> bool {
+    const TOKEN_QUERY: u32 = 0x0008;
+    const TOKEN_ELEVATION_CLASS: u32 = 20;
+
+    unsafe {
+        let mut token: *mut std::ffi::c_void = std::ptr::null_mut();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 || token.is_null() {
+            return false;
+        }
+        let mut elev = TokenElevation {
+            token_is_elevated: 0,
+        };
+        let mut ret_len: u32 = 0;
+        let ok = GetTokenInformation(
+            token,
+            TOKEN_ELEVATION_CLASS,
+            &mut elev as *mut TokenElevation as *mut std::ffi::c_void,
+            std::mem::size_of::<TokenElevation>() as u32,
+            &mut ret_len,
+        );
+        let _ = CloseHandle(token);
+        ok != 0 && elev.token_is_elevated != 0
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn relaunch_windows_elevated(data_dir: &Path) -> Result<(), String> {
+    const SW_SHOWNORMAL: i32 = 1;
+    const SE_ERR_ACCESSDENIED: isize = 5;
+    const ERROR_CANCELLED: u32 = 1223;
+
+    let exe_path = std::env::current_exe()
+        .map_err(|e| format!("获取当前可执行文件路径失败：{e}"))?;
+    let exe_str = exe_path
+        .to_str()
+        .ok_or_else(|| "当前可执行文件路径包含非法 UTF-8 字符".to_string())?;
+    let params_str = format_windows_relaunch_args(data_dir)?;
+
+    let op_w = encode_wide_null("runas");
+    let exe_w = encode_wide_null(exe_str);
+    let params_w = encode_wide_null(&params_str);
+
+    let ret = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            op_w.as_ptr(),
+            exe_w.as_ptr(),
+            params_w.as_ptr(),
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    if ret > 32 {
+        return Ok(());
+    }
+    let last_err = unsafe { GetLastError() };
+    if ret == SE_ERR_ACCESSDENIED || last_err == ERROR_CANCELLED {
+        return Err("已取消 Windows 管理员 (UAC) 授权，TUN 模式未启动".to_string());
+    }
+    Err(format!(
+        "调用 Windows UAC 管理员提权失败 (code={ret}, err={last_err})"
+    ))
+}
+
+#[cfg(target_os = "windows")]
+struct WintunApi {
+    create_adapter: unsafe extern "system" fn(
+        *const u16,
+        *const u16,
+        *const WintunGuid,
+    ) -> *mut std::ffi::c_void,
+    close_adapter: unsafe extern "system" fn(*mut std::ffi::c_void),
+    start_session: unsafe extern "system" fn(*mut std::ffi::c_void, u32) -> *mut std::ffi::c_void,
+    end_session: unsafe extern "system" fn(*mut std::ffi::c_void),
+    get_read_wait_event: unsafe extern "system" fn(*mut std::ffi::c_void) -> *mut std::ffi::c_void,
+    receive_packet: unsafe extern "system" fn(*mut std::ffi::c_void, *mut u32) -> *const u8,
+    release_receive_packet: unsafe extern "system" fn(*mut std::ffi::c_void, *const u8),
+    allocate_send_packet: unsafe extern "system" fn(*mut std::ffi::c_void, u32) -> *mut u8,
+    send_packet: unsafe extern "system" fn(*mut std::ffi::c_void, *const u8),
+}
+
+#[cfg(target_os = "windows")]
+unsafe fn load_wintun_sym<T>(
+    lib: *mut std::ffi::c_void,
+    name: &[u8],
+) -> Result<T, String> {
+    debug_assert_eq!(
+        std::mem::size_of::<T>(),
+        std::mem::size_of::<*const std::ffi::c_void>()
+    );
+    let ptr = GetProcAddress(lib, name.as_ptr());
+    if ptr.is_null() {
+        let sym = std::str::from_utf8(&name[..name.len().saturating_sub(1)]).unwrap_or("?");
+        return Err(format!("wintun.dll 缺少必要导出符号 {sym}"));
+    }
+    Ok(std::mem::transmute_copy(&ptr))
+}
+
+#[cfg(target_os = "windows")]
+struct WintunRuntime {
+    lib: *mut std::ffi::c_void,
+    adapter: *mut std::ffi::c_void,
+    session: *mut std::ffi::c_void,
+    api: WintunApi,
+}
+
+// SAFETY: Wintun explicitly supports concurrent calls to Receive/Release on the reader thread
+// and Allocate/Send on the writer thread. EndSession/CloseAdapter/FreeLibrary only execute in
+// `Drop`, which runs strictly after both threads have joined.
+#[cfg(target_os = "windows")]
+unsafe impl Send for WintunRuntime {}
+#[cfg(target_os = "windows")]
+unsafe impl Sync for WintunRuntime {}
+
+#[cfg(target_os = "windows")]
+impl WintunRuntime {
+    fn open() -> Result<Self, String> {
+        let exe_dll = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(|d| d.join("wintun.dll")));
+
+        let mut lib: *mut std::ffi::c_void = std::ptr::null_mut();
+        if let Some(ref p) = exe_dll {
+            if let Some(s) = p.to_str() {
+                let w = encode_wide_null(s);
+                lib = unsafe { LoadLibraryW(w.as_ptr()) };
+            }
+        }
+        if lib.is_null() {
+            let w = encode_wide_null("wintun.dll");
+            lib = unsafe { LoadLibraryW(w.as_ptr()) };
+        }
+        if lib.is_null() {
+            return Err(
+                "未找到 wintun.dll（请确保 wintun.dll 位于 naive-uot-client.exe 同目录）"
+                    .to_string(),
+            );
+        }
+
+        let api = match (|| -> Result<WintunApi, String> {
+            unsafe {
+                Ok(WintunApi {
+                    create_adapter: load_wintun_sym(lib, b"WintunCreateAdapter\0")?,
+                    close_adapter: load_wintun_sym(lib, b"WintunCloseAdapter\0")?,
+                    start_session: load_wintun_sym(lib, b"WintunStartSession\0")?,
+                    end_session: load_wintun_sym(lib, b"WintunEndSession\0")?,
+                    get_read_wait_event: load_wintun_sym(lib, b"WintunGetReadWaitEvent\0")?,
+                    receive_packet: load_wintun_sym(lib, b"WintunReceivePacket\0")?,
+                    release_receive_packet: load_wintun_sym(lib, b"WintunReleaseReceivePacket\0")?,
+                    allocate_send_packet: load_wintun_sym(lib, b"WintunAllocateSendPacket\0")?,
+                    send_packet: load_wintun_sym(lib, b"WintunSendPacket\0")?,
+                })
+            }
+        })() {
+            Ok(a) => a,
+            Err(e) => {
+                unsafe {
+                    let _ = FreeLibrary(lib);
+                }
+                return Err(e);
+            }
+        };
+
+        let name_w = encode_wide_null(WINTUN_ADAPTER_NAME);
+        let type_w = encode_wide_null("NaiveProxy");
+        let adapter =
+            unsafe { (api.create_adapter)(name_w.as_ptr(), type_w.as_ptr(), &NAIVE_WINTUN_GUID) };
+        if adapter.is_null() {
+            let err = unsafe { GetLastError() };
+            unsafe {
+                let _ = FreeLibrary(lib);
+            }
+            return Err(format!("WintunCreateAdapter 失败 (Win32 err={err})"));
+        }
+
+        let session = unsafe { (api.start_session)(adapter, WINTUN_RING_CAPACITY) };
+        if session.is_null() {
+            let err = unsafe { GetLastError() };
+            unsafe {
+                (api.close_adapter)(adapter);
+                let _ = FreeLibrary(lib);
+            }
+            return Err(format!("WintunStartSession 失败 (Win32 err={err})"));
+        }
+
+        Ok(Self {
+            lib,
+            adapter,
+            session,
+            api,
+        })
+    }
+}
+
+#[cfg(target_os = "windows")]
+impl Drop for WintunRuntime {
+    fn drop(&mut self) {
+        unsafe {
+            (self.api.end_session)(self.session);
+            (self.api.close_adapter)(self.adapter);
+            let _ = FreeLibrary(self.lib);
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+struct WindowsAddedRoute {
+    dest: String,
+    mask: String,
+    gateway: String,
+}
+
+#[cfg(target_os = "windows")]
+pub(super) struct WindowsRouteCleanupGuard {
+    added_routes: Vec<WindowsAddedRoute>,
+    cleaned: bool,
+}
+
+#[cfg(target_os = "windows")]
+impl WindowsRouteCleanupGuard {
+    fn new() -> Self {
+        Self {
+            added_routes: Vec::new(),
+            cleaned: false,
+        }
+    }
+
+    pub(super) fn cleanup(&mut self) {
+        use std::os::windows::process::CommandExt;
+
+        if self.cleaned {
+            return;
+        }
+        self.cleaned = true;
+        for r in self.added_routes.iter().rev() {
+            let _ = std::process::Command::new("route")
+                .creation_flags(CREATE_NO_WINDOW)
+                .args(["delete", &r.dest, "mask", &r.mask, &r.gateway])
+                .status();
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+impl Drop for WindowsRouteCleanupGuard {
+    fn drop(&mut self) {
+        self.cleanup();
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn detect_windows_default_route() -> Result<WindowsDefaultRoute, String> {
+    use std::os::windows::process::CommandExt;
+
+    if let Ok(out) = std::process::Command::new("powershell")
+        .creation_flags(CREATE_NO_WINDOW)
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "Get-NetRoute -DestinationPrefix '0.0.0.0/0' -AddressFamily IPv4 | Sort-Object -Property RouteMetric,InterfaceMetric | Select-Object -First 1 | ForEach-Object { \"$($_.NextHop) $($_.InterfaceIndex)\" }",
+        ])
+        .output()
+    {
+        if out.status.success() {
+            let text = String::from_utf8_lossy(&out.stdout);
+            if let Some(route) = parse_windows_ps_default_route(&text) {
+                return Ok(route);
+            }
+        }
+    }
+
+    let out = std::process::Command::new("route")
+        .creation_flags(CREATE_NO_WINDOW)
+        .args(["print", "-4", "0.0.0.0"])
+        .output()
+        .map_err(|e| format!("检测 Windows 默认路由失败：{e}"))?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    parse_windows_route_print_default(&text)
+        .ok_or_else(|| "未检测到 Windows 默认网关，无法启动 TUN 模式".to_string())
+}
+
+#[cfg(target_os = "windows")]
+fn detect_windows_wintun_ifindex() -> Option<u32> {
+    use std::os::windows::process::CommandExt;
+
+    let out = std::process::Command::new("powershell")
+        .creation_flags(CREATE_NO_WINDOW)
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "(Get-NetAdapter -Name 'NaiveProxyUoT' -ErrorAction SilentlyContinue).ifIndex",
+        ])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    String::from_utf8_lossy(&out.stdout)
+        .trim()
+        .parse::<u32>()
+        .ok()
+        .filter(|&i| i != 0)
+}
+
+#[cfg(target_os = "windows")]
+pub(super) fn open_desktop_tun(
+    mtu: usize,
+    bypass_ips: &[IpAddr],
+    data_dir: &Path,
+) -> Result<DesktopTunOpen, String> {
+    use std::os::windows::process::CommandExt;
+
+    const ERROR_BUFFER_OVERFLOW: u32 = 111;
+    const ERROR_NO_MORE_ITEMS: u32 = 259;
+
+    let mtu = mtu.clamp(TUN_MTU_MIN, TUN_MTU_MAX);
+
+    // 1. If not elevated, trigger native Windows UAC prompt and relaunch with --data-dir & --auto-start.
+    if !is_windows_elevated() {
+        relaunch_windows_elevated(data_dir)?;
+        return Ok(DesktopTunOpen::ElevatedRelaunched);
+    }
+
+    // 2. Detect physical default gateway & NIC interface index BEFORE opening Wintun routes.
+    let default_route = detect_windows_default_route()?;
+
+    // 3. Load wintun.dll, create NaiveProxyUoT adapter, and start packet ring session.
+    let runtime = Arc::new(WintunRuntime::open()?);
+
+    // 4. Configure NaiveProxyUoT IPv4/IPv6, MTU, and DNS via netsh (hidden console window).
+    let addr_ok = std::process::Command::new("netsh")
+        .creation_flags(CREATE_NO_WINDOW)
+        .args([
+            "interface",
+            "ipv4",
+            "set",
+            "address",
+            "name=NaiveProxyUoT",
+            "source=static",
+            "address=172.19.0.1",
+            "mask=255.255.255.252",
+            "gateway=none",
+        ])
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    if !addr_ok {
+        return Err("配置 Wintun 虚拟网卡 IP (172.19.0.1/30) 失败".to_string());
+    }
+    let _ = std::process::Command::new("netsh")
+        .creation_flags(CREATE_NO_WINDOW)
+        .args([
+            "interface",
+            "ipv4",
+            "set",
+            "subinterface",
+            WINTUN_ADAPTER_NAME,
+            &format!("mtu={mtu}"),
+            "store=active",
+        ])
+        .status();
+    let _ = std::process::Command::new("netsh")
+        .creation_flags(CREATE_NO_WINDOW)
+        .args([
+            "interface",
+            "ipv4",
+            "set",
+            "dnsservers",
+            "name=NaiveProxyUoT",
+            "source=static",
+            "address=172.19.0.2",
+            "register=none",
+            "validate=no",
+        ])
+        .status();
+    let _ = std::process::Command::new("netsh")
+        .creation_flags(CREATE_NO_WINDOW)
+        .args([
+            "interface",
+            "ipv6",
+            "set",
+            "address",
+            "interface=NaiveProxyUoT",
+            "address=fdfe:dcba:9876::1/126",
+            "store=active",
+        ])
+        .status();
+
+    let tun_ifindex = detect_windows_wintun_ifindex();
+    let mut cleanup = WindowsRouteCleanupGuard::new();
+
+    // 5a. Host bypass routes FIRST (strict anti-loop ordering).
+    let mut seen_v4 = Vec::new();
+    for ip in bypass_ips {
+        if let IpAddr::V4(v4) = *ip {
+            if !is_routable_bypass_v4(v4) || seen_v4.contains(&v4) {
+                continue;
+            }
+            seen_v4.push(v4);
+            let ip_str = v4.to_string();
+            let mut cmd = std::process::Command::new("route");
+            cmd.creation_flags(CREATE_NO_WINDOW);
+            cmd.args([
+                "add",
+                &ip_str,
+                "mask",
+                "255.255.255.255",
+                &default_route.gateway,
+                "metric",
+                "1",
+            ]);
+            if default_route.ifindex != 0 {
+                cmd.args(["IF", &default_route.ifindex.to_string()]);
+            }
+            if cmd.status().map(|s| s.success()).unwrap_or(false) {
+                cleanup.added_routes.push(WindowsAddedRoute {
+                    dest: ip_str,
+                    mask: "255.255.255.255".to_string(),
+                    gateway: default_route.gateway.clone(),
+                });
+            }
+        }
+    }
+
+    // 5b. Split-default IPv4 routes + FakeIP route via 172.19.0.2 metric 5.
+    for (dest, mask, required) in [
+        ("0.0.0.0", "128.0.0.0", true),
+        ("128.0.0.0", "128.0.0.0", true),
+        ("198.18.0.0", "255.254.0.0", false),
+    ] {
+        let mut cmd = std::process::Command::new("route");
+        cmd.creation_flags(CREATE_NO_WINDOW);
+        cmd.args(["add", dest, "mask", mask, "172.19.0.2", "metric", "5"]);
+        if let Some(idx) = tun_ifindex {
+            cmd.args(["IF", &idx.to_string()]);
+        }
+        let ok = cmd.status().map(|s| s.success()).unwrap_or(false);
+        if ok {
+            cleanup.added_routes.push(WindowsAddedRoute {
+                dest: dest.to_string(),
+                mask: mask.to_string(),
+                gateway: "172.19.0.2".to_string(),
+            });
+        } else if required {
+            return Err(format!("添加 Windows Wintun 路由 {dest}/{mask} 失败"));
+        }
+    }
+
+    // 6. Spawn Wintun packet reader & writer threads.
+    let (in_tx, in_rx) = mpsc::channel::<Vec<u8>>(256);
+    let (out_tx, mut out_rx) = mpsc::channel::<Vec<u8>>(256);
+    let stop = Arc::new(AtomicBool::new(false));
+
+    let rt_r = runtime.clone();
+    let stop_r = stop.clone();
+    let reader_join = std::thread::spawn(move || {
+        let read_event = unsafe { (rt_r.api.get_read_wait_event)(rt_r.session) };
+        while !stop_r.load(Ordering::Acquire) {
+            let mut pkt_size: u32 = 0;
+            let pkt_ptr = unsafe { (rt_r.api.receive_packet)(rt_r.session, &mut pkt_size) };
+            if !pkt_ptr.is_null() {
+                let pkt =
+                    unsafe { std::slice::from_raw_parts(pkt_ptr, pkt_size as usize) }.to_vec();
+                unsafe { (rt_r.api.release_receive_packet)(rt_r.session, pkt_ptr) };
+                if !pkt.is_empty() && in_tx.blocking_send(pkt).is_err() {
+                    break;
+                }
+                continue;
+            }
+            let err = unsafe { GetLastError() };
+            if err == ERROR_NO_MORE_ITEMS {
+                if !read_event.is_null() {
+                    unsafe {
+                        let _ = WaitForSingleObject(read_event, 50);
+                    }
+                } else {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                continue;
+            }
+            break;
+        }
+    });
+
+    let rt_w = runtime;
+    let stop_w = stop.clone();
+    let writer_join = std::thread::spawn(move || {
+        while !stop_w.load(Ordering::Acquire) {
+            let Some(pkt) = out_rx.blocking_recv() else {
+                break;
+            };
+            if pkt.is_empty() || pkt.len() > u32::MAX as usize {
+                continue;
+            }
+            let len = pkt.len() as u32;
+            let mut attempts = 0u8;
+            while !stop_w.load(Ordering::Acquire) && attempts < 4 {
+                let buf = unsafe { (rt_w.api.allocate_send_packet)(rt_w.session, len) };
+                if !buf.is_null() {
+                    unsafe {
+                        std::ptr::copy_nonoverlapping(pkt.as_ptr(), buf, pkt.len());
+                        (rt_w.api.send_packet)(rt_w.session, buf as *const u8);
+                    }
+                    break;
+                }
+                let err = unsafe { GetLastError() };
+                if err == ERROR_BUFFER_OVERFLOW {
+                    attempts += 1;
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                    continue;
+                }
+                break;
+            }
+        }
+    });
+
+    Ok(DesktopTunOpen::Opened(DesktopTunHandle {
+        rx: in_rx,
+        tx: out_tx,
+        guard: DesktopTunGuard {
+            stop_flag: stop,
+            reader_join: Some(reader_join),
+            writer_join: Some(writer_join),
+            direct_cleanup: Some(cleanup),
+        },
+        outbound_ifindex: default_route.ifindex,
+        so_mark: 0,
+    }))
+}
+
+#[cfg(target_os = "windows")]
+pub(super) fn run_tun_helper_cli(_args: &[String]) -> i32 {
+    eprintln!("--tun-helper is only supported on macOS and Linux");
+    1
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_relaunch_quoting_and_route_parsers_work() {
+        assert_eq!(
+            format_windows_relaunch_args(Path::new(
+                r"C:\Users\Alice Smith\AppData\Roaming\naive-uot\"
+            ))
+            .unwrap(),
+            r#"--data-dir "C:\Users\Alice Smith\AppData\Roaming\naive-uot\\" --auto-start"#
+        );
+        assert!(quote_windows_cmdline_arg("bad\npath").is_err());
+        assert_eq!(encode_wide_null("runas"), vec![114, 117, 110, 97, 115, 0]);
+
+        assert_eq!(
+            parse_windows_ps_default_route("192.168.1.1 12\r\n"),
+            Some(WindowsDefaultRoute {
+                gateway: "192.168.1.1".to_string(),
+                ifindex: 12,
+            })
+        );
+        assert_eq!(parse_windows_ps_default_route("0.0.0.0 0\r\n"), None);
+
+        let route_print = "\
+===========================================================================
+IPv4 Route Table
+===========================================================================
+Active Routes:
+Network Destination        Netmask          Gateway       Interface  Metric
+          0.0.0.0          0.0.0.0      192.168.1.1    192.168.1.42     25
+          0.0.0.0          0.0.0.0       10.0.0.1       10.0.0.5        55
+";
+        assert_eq!(
+            parse_windows_route_print_default(route_print),
+            Some(WindowsDefaultRoute {
+                gateway: "192.168.1.1".to_string(),
+                ifindex: 0,
+            })
+        );
+    }
+}
