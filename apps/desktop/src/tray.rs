@@ -109,7 +109,7 @@ impl SpeedTracker {
 }
 
 /// Format a single per-second byte rate for stacked 2-line monospace menu bar display
-/// (e.g. `0.0K/s`, `0.5K/s`, `47.0K/s`, `1006.0K/s`, `1.4M/s`, `2.5G/s`).
+/// (e.g. `0.0K/s`, `0.5K/s`, `47.0K/s`, `999.9K/s`, `1.4M/s`, `2.5G/s`).
 pub fn format_tray_speed_stacked(bps: u64) -> String {
     const KIB: f64 = 1024.0;
     const MIB: f64 = 1024.0 * 1024.0;
@@ -126,14 +126,14 @@ pub fn format_tray_speed_stacked(bps: u64) -> String {
     let v = bps as f64;
     if v < MIB {
         let kb = v / KIB;
-        if kb >= 1023.95 {
+        if kb >= 999.95 {
             return "1.0M/s".to_string();
         }
         return format!("{kb:.1}K/s");
     }
     if v < GIB {
         let mb = v / MIB;
-        if mb >= 1023.95 {
+        if mb >= 999.95 {
             return "1.0G/s".to_string();
         }
         return format!("{mb:.1}M/s");
@@ -162,12 +162,12 @@ mod macos_status_bar {
     //! 2. **ZERO PNG encoding/decoding & ZERO per-tick SDF `sqrt()`**: Both compact `36×36`
     //!    (`18×18pt`) template `NSImage`s (stopped & running) and the `36×36` speed-bar zigzag
     //!    alpha mask are pre-rendered **ONCE** at init directly via CoreGraphics.
-    //! 3. **Persistent 6 KB (`172×36` 1-byte/px `kCGImageAlphaOnly`) `CGBitmapContext` + cached
+    //! 3. **Persistent 4.8 KB (`136×36` 1-byte/px `kCGImageAlphaOnly`) `CGBitmapContext` + cached
     //!    `CTFont` & `CFDictionary`**: On 1 Hz speed ticks (ONLY when the formatted speed strings
-    //!    actually change), we `memcpy` the pre-rendered 1.3 KB zigzag mask, draw two right-aligned
-    //!    CoreText lines, snapshot via `CGBitmapContextCreateImage` -> `NSImage(cgImage:size:(86,18))`,
-    //!    and immediately release our temporary `NSImage` ref (zero autorelease buildup, ~0.4% CPU
-    //!    under continuous 1 Hz changes, 0.0% CPU when steady).
+    //!    actually change), we `memcpy` the pre-rendered 1.3 KB zigzag mask at `x = 0`, draw two
+    //!    right-aligned CoreText lines, snapshot via `CGBitmapContextCreateImage` ->
+    //!    `NSImage(cgImage:size:(68,18))`, and immediately release our temporary `NSImage` ref
+    //!    (zero autorelease buildup, ~0.4% CPU under continuous 1 Hz changes, 0.0% CPU when steady).
 
     use super::{render_tray_rgba_macos, render_tray_speed_zigzag_alpha_macos, MACOS_ICON_SIZE};
     use std::cell::{Cell, RefCell};
@@ -191,8 +191,8 @@ mod macos_status_bar {
     type CGFloat = f64;
 
     const NS_VARIABLE_STATUS_ITEM_LENGTH: CGFloat = -1.0;
-    const STATUS_ITEM_SPEED_LENGTH: CGFloat = 86.0;
-    const SPEED_BMP_W: usize = 172; // 86pt @2x Retina
+    const STATUS_ITEM_SPEED_LENGTH: CGFloat = 68.0;
+    const SPEED_BMP_W: usize = 136; // 68pt @2x Retina
     const SPEED_BMP_H: usize = 36; // 18pt @2x Retina
     const NS_UTF8_STRING_ENCODING: usize = 4;
     const NS_IMAGE_ONLY: usize = 1;
@@ -533,7 +533,7 @@ mod macos_status_bar {
         }
     }
 
-    /// Persistent 6 KB alpha-only CoreGraphics + CoreText renderer for the `86×18pt` (`172×36px`)
+    /// Persistent 4.8 KB alpha-only CoreGraphics + CoreText renderer for the `68×18pt` (`136×36px`)
     /// macOS status bar speed image (zero PNG, zero per-tick SDF, zero `NSLayoutManager`).
     pub(super) struct SpeedCanvas {
         buf: Box<[u8; SPEED_BMP_W * SPEED_BMP_H]>,
@@ -604,8 +604,8 @@ mod macos_status_bar {
             }
         }
 
-        /// Render `(up_line, down_line)` onto the persistent 6 KB canvas and return an owned (+1)
-        /// template `NSImage` (`86×18pt`) with ZERO PNG encoding/decoding and ZERO per-tick SDF math.
+        /// Render `(up_line, down_line)` onto the persistent 4.8 KB canvas and return an owned (+1)
+        /// template `NSImage` (`68×18pt`) with ZERO PNG encoding/decoding and ZERO per-tick SDF math.
         pub(super) fn render_template_ns_image(
             &mut self,
             up_line: &str,
@@ -613,9 +613,10 @@ mod macos_status_bar {
         ) -> Result<*mut c_void, String> {
             self.buf.fill(0);
             let icon_s = MACOS_ICON_SIZE as usize;
-            // Blit pre-rendered 36×36 bold zigzag mask at left padding x = 4px (2pt @2x)
+            // Blit pre-rendered 36×36 bold zigzag mask at x = 0 (ink spans x ≈ 3..33, leaving natural
+            // left margin inside NSStatusItem without extra dead padding).
             for y in 0..icon_s {
-                let dst = y * SPEED_BMP_W + 4;
+                let dst = y * SPEED_BMP_W;
                 let src = y * icon_s;
                 self.buf[dst..dst + icon_s].copy_from_slice(&self.zigzag_mask[src..src + icon_s]);
             }
@@ -642,7 +643,7 @@ mod macos_status_bar {
                     let mut leading = 0.0f64;
                     let line_w =
                         CTLineGetTypographicBounds(line, &mut ascent, &mut descent, &mut leading);
-                    let x = (168.0 - line_w).max(42.0);
+                    let x = (134.0 - line_w).max(36.0);
                     CGContextSetTextPosition(self.ctx, x, baseline_y);
                     CTLineDraw(line, self.ctx);
                     CFRelease(line);
@@ -837,7 +838,7 @@ mod macos_status_bar {
             }
         }
 
-        /// Switch between compact icon-only (`NSVariableStatusItemLength`) and fixed `86.0pt` speed mode
+        /// Switch between compact icon-only (`NSVariableStatusItemLength`) and fixed `68.0pt` speed mode
         /// ONLY on mode transitions (never on 1-second speed ticks!).
         pub(super) fn set_speed_mode(&self, show_speed: bool) {
             if self.showing_speed.get() == show_speed {
@@ -869,7 +870,7 @@ mod macos_status_bar {
             }
         }
 
-        /// Hot 1 Hz update path: ONLY redraws the persistent 6 KB CoreGraphics alpha canvas when
+        /// Hot 1 Hz update path: ONLY redraws the persistent 4.8 KB CoreGraphics alpha canvas when
         /// `(up_line, down_line)` actually changed. NEVER touches `setTitle:`, `setToolTip:`,
         /// `setLength:`, or PNG encoding!
         pub(super) fn set_speed_text(&self, up_line: &str, down_line: &str) {
@@ -1563,7 +1564,16 @@ mod tests {
 
         assert_eq!(format_tray_speed_stacked(36 * 1024), "36.0K/s");
         assert_eq!(format_tray_speed_stacked(47 * 1024), "47.0K/s");
-        assert_eq!(format_tray_speed_stacked(1006 * 1024), "1006.0K/s");
+        assert_eq!(
+            format_tray_speed_stacked((305.8_f64 * 1024.0).round() as u64),
+            "305.8K/s"
+        );
+        assert_eq!(
+            format_tray_speed_stacked((999.9_f64 * 1024.0).round() as u64),
+            "999.9K/s"
+        );
+        assert_eq!(format_tray_speed_stacked(1000 * 1024), "1.0M/s");
+        assert_eq!(format_tray_speed_stacked(1006 * 1024), "1.0M/s");
         assert_eq!(format_tray_speed_stacked(1024 * 1024 - 1), "1.0M/s");
 
         assert_eq!(
@@ -1575,6 +1585,11 @@ mod tests {
             "18.5M/s"
         );
         assert_eq!(format_tray_speed_stacked(128 * 1024 * 1024), "128.0M/s");
+        assert_eq!(
+            format_tray_speed_stacked((999.9_f64 * 1024.0 * 1024.0).round() as u64),
+            "999.9M/s"
+        );
+        assert_eq!(format_tray_speed_stacked(1000 * 1024 * 1024), "1.0G/s");
         assert_eq!(format_tray_speed_stacked(1024 * 1024 * 1024 - 1), "1.0G/s");
 
         assert_eq!(format_tray_speed_stacked(1024 * 1024 * 1024), "1.0G/s");
@@ -1588,8 +1603,18 @@ mod tests {
             ("47.0K/s↑".to_string(), "1.4M/s↓".to_string())
         );
         assert_eq!(
-            format_tray_speed_stacked_lines(36 * 1024, 1006 * 1024),
-            ("36.0K/s↑".to_string(), "1006.0K/s↓".to_string())
+            format_tray_speed_stacked_lines(
+                11 * 1024,
+                (305.8_f64 * 1024.0).round() as u64
+            ),
+            ("11.0K/s↑".to_string(), "305.8K/s↓".to_string())
+        );
+        assert_eq!(
+            format_tray_speed_stacked_lines(
+                (999.9_f64 * 1024.0).round() as u64,
+                (999.9_f64 * 1024.0).round() as u64
+            ),
+            ("999.9K/s↑".to_string(), "999.9K/s↓".to_string())
         );
     }
 
@@ -1717,35 +1742,63 @@ mod tests {
         release_ns(img);
 
         let mut canvas = macos_status_bar::SpeedCanvas::new().expect("create SpeedCanvas");
-        let first = canvas
-            .render_template_ns_image("47.0K/s↑", "1006.0K/s↓")
-            .expect("render speed template NSImage");
-        assert!(!first.is_null());
-        release_ns(first);
+        for (up, down) in [
+            ("11.0K/s↑", "305.8K/s↓"),
+            ("47.0K/s↑", "1.4M/s↓"),
+            ("999.9K/s↑", "999.9K/s↓"),
+        ] {
+            let rendered = canvas
+                .render_template_ns_image(up, down)
+                .expect("render speed template NSImage");
+            assert!(!rendered.is_null());
+            release_ns(rendered);
 
-        // Verify left zigzag (x in 4..40), right top line (y < 18), and right bottom line (y >= 18)
-        // all carry crisp alpha ink with zero overlap (x = 40..42 gap is clean).
-        let bytes = canvas.alpha_bytes();
-        let mut left_ink: u64 = 0;
-        let mut top_text_ink: u64 = 0;
-        let mut bottom_text_ink: u64 = 0;
-        for py in 0..36usize {
-            for px in 0..172usize {
-                let a = u64::from(bytes[py * 172 + px]);
-                if (4..40).contains(&px) {
-                    left_ink += a;
-                } else if px >= 42 {
-                    if py < 18 {
+            // Verify compact 136×36 (68×18pt @2x) canvas:
+            // - Left zigzag ink sits inside x = 0..34
+            // - Gap x = 34..36 is strictly clean (zero overlap even at max 9-char width 999.9K/s↓)
+            // - Right-aligned top (y < 18) and bottom (y >= 18) lines carry crisp alpha ink inside x = 36..136
+            let bytes = canvas.alpha_bytes();
+            assert_eq!(bytes.len(), 136 * 36);
+            let mut left_ink: u64 = 0;
+            let mut gap_ink: u64 = 0;
+            let mut top_text_ink: u64 = 0;
+            let mut bottom_text_ink: u64 = 0;
+            let mut rightmost_ink_x: usize = 0;
+            for py in 0..36usize {
+                for px in 0..136usize {
+                    let a = u64::from(bytes[py * 136 + px]);
+                    if a > 0 && px > rightmost_ink_x {
+                        rightmost_ink_x = px;
+                    }
+                    if px < 34 {
+                        left_ink += a;
+                    } else if (34..36).contains(&px) {
+                        gap_ink += a;
+                    } else if py < 18 {
                         top_text_ink += a;
                     } else {
                         bottom_text_ink += a;
                     }
                 }
             }
+            assert!(left_ink > 20_000, "{up}/{down}: left zigzag should have crisp ink");
+            assert_eq!(
+                gap_ink, 0,
+                "{up}/{down}: x=34..36 gap between zigzag and speed text must be completely clean"
+            );
+            assert!(
+                top_text_ink > 10_000,
+                "{up}/{down}: top speed line should render visible glyphs"
+            );
+            assert!(
+                bottom_text_ink > 10_000,
+                "{up}/{down}: bottom speed line should render visible glyphs"
+            );
+            assert!(
+                rightmost_ink_x < 135,
+                "{up}/{down}: right-aligned text must not clip right edge (max x={rightmost_ink_x})"
+            );
         }
-        assert!(left_ink > 20_000, "left zigzag should have crisp ink");
-        assert!(top_text_ink > 10_000, "top speed line should render visible glyphs");
-        assert!(bottom_text_ink > 10_000, "bottom speed line should render visible glyphs");
 
         // Stress loop: 1000 renders with zero leaks/crashes (fast ~30µs/frame, no PNG)
         for i in 0..1000u64 {
