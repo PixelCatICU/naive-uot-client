@@ -327,7 +327,37 @@ fn handle_tray_menu_event(ev: MenuEvent) {
                 t.set_active_node_checked(&target_node_id);
                 return;
             }
-            match c.update_config(|cfg| cfg.active_node_id = target_node_id.clone()) {
+            let is_running = c.is_running_sync();
+            let busy_guard = if is_running {
+                if ctx
+                    .proxy_busy
+                    .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                    .is_err()
+                {
+                    t.set_active_node_checked(&prev_active);
+                    if let Some((ref win, _)) = *gui.borrow() {
+                        win.set_toast_message("代理正在切换中，请稍候…".into());
+                    }
+                    return;
+                }
+                Some(AtomicResetGuard(ctx.proxy_busy.clone()))
+            } else {
+                if ctx.proxy_busy.load(Ordering::Acquire) {
+                    t.set_active_node_checked(&prev_active);
+                    if let Some((ref win, _)) = *gui.borrow() {
+                        win.set_toast_message("代理操作正在进行中，请稍候…".into());
+                    }
+                    return;
+                }
+                None
+            };
+
+            match c.update_config(|cfg| {
+                cfg.active_node_id = target_node_id.clone();
+                if cfg.backup_node_id == target_node_id {
+                    cfg.backup_node_id.clear();
+                }
+            }) {
                 Ok(updated) => {
                     let rev = c.config_revision();
                     let (active_id, nodes) = c.tray_nodes_snapshot();
@@ -342,28 +372,17 @@ fn handle_tray_menu_event(ev: MenuEvent) {
                         sync_live_ui(win, c);
                     }
 
-                    if c.is_running_sync() {
-                        if ctx
-                            .proxy_busy
-                            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-                            .is_err()
-                        {
-                            if let Some((ref win, _)) = *gui.borrow() {
-                                win.set_toast_message("代理正在切换中，请稍候…".into());
-                            }
-                            return;
-                        }
+                    if let Some(busy_guard) = busy_guard {
                         if let Some((ref win, _)) = *gui.borrow() {
-                            win.set_toast_message(format!("正在切换至节点：{node_label}…").into());
+                            win.set_toast_message(format!("正在热切换至节点：{node_label}…").into());
                         }
                         let c2 = c.clone();
                         let b2 = b.clone();
-                        let busy = ctx.proxy_busy.clone();
                         r.spawn_blocking(move || {
-                            let _busy_guard = AtomicResetGuard(busy);
-                            let msg = match b2.start_proxy(c2.clone()) {
-                                Ok(()) => format!("已切换节点并重启代理：{node_label}"),
-                                Err(e) => format!("切换节点重启代理失败：{e}"),
+                            let _busy_guard = busy_guard;
+                            let msg = match b2.hot_swap_node(c2.clone()) {
+                                Ok(()) => format!("已无感热切换节点：{node_label}"),
+                                Err(e) => format!("切换节点失败：{e}"),
                             };
                             let _ = slint::invoke_from_event_loop(move || {
                                 MAIN_GUI_SLOT.with(|cell| {
@@ -387,6 +406,7 @@ fn handle_tray_menu_event(ev: MenuEvent) {
                     }
                 }
                 Err(e) => {
+                    drop(busy_guard);
                     t.set_active_node_checked(&prev_active);
                     if let Some((ref win, _)) = *gui.borrow() {
                         win.set_toast_message(format!("保存节点切换失败：{e}").into());
@@ -400,6 +420,7 @@ fn handle_tray_menu_event(ev: MenuEvent) {
 struct DesktopBridge {
     rt: Arc<tokio::runtime::Runtime>,
     data_dir: PathBuf,
+    lifecycle_lock: Mutex<()>,
     tun_guard: Mutex<Option<DesktopTunGuard>>,
     sysproxy_active: AtomicBool,
 }
@@ -413,6 +434,22 @@ impl DesktopBridge {
             self.rt.block_on(fut)
         }
     }
+
+    fn stop_proxy_locked(&self, ctrl: Arc<EngineController>) {
+        if self.sysproxy_active.swap(false, Ordering::AcqRel)
+            || ctrl.config().proxy_mode == ProxyMode::SystemProxy
+        {
+            sysproxy::disable_system_proxy();
+        }
+        let guard = self.tun_guard.lock().unwrap().take();
+        if let Some(ref g) = guard {
+            g.signal_stop();
+        }
+        self.run_blocking(ctrl.stop());
+        if let Some(g) = guard {
+            g.stop_and_join();
+        }
+    }
 }
 
 impl PlatformBridge for DesktopBridge {
@@ -421,8 +458,9 @@ impl PlatformBridge for DesktopBridge {
     }
 
     fn start_proxy(&self, ctrl: Arc<EngineController>) -> Result<(), String> {
+        let _life = self.lifecycle_lock.lock().unwrap();
         // Ensure any previous TUN or system proxy state is cleaned up before starting
-        self.stop_proxy(ctrl.clone());
+        self.stop_proxy_locked(ctrl.clone());
 
         let cfg = ctrl.config();
         let mut tun_channels = None;
@@ -481,19 +519,42 @@ impl PlatformBridge for DesktopBridge {
     }
 
     fn stop_proxy(&self, ctrl: Arc<EngineController>) {
-        if self.sysproxy_active.swap(false, Ordering::AcqRel)
-            || ctrl.config().proxy_mode == ProxyMode::SystemProxy
-        {
-            sysproxy::disable_system_proxy();
+        let _life = self.lifecycle_lock.lock().unwrap();
+        self.stop_proxy_locked(ctrl);
+    }
+
+    fn hot_swap_node(&self, ctrl: Arc<EngineController>) -> Result<(), String> {
+        let _life = self.lifecycle_lock.lock().unwrap();
+        if !ctrl.is_running_sync() {
+            return Ok(());
         }
-        let guard = self.tun_guard.lock().unwrap().take();
-        if let Some(ref g) = guard {
-            g.signal_stop();
+        let tun_active = self.tun_guard.lock().unwrap().is_some();
+        if tun_active {
+            let bypass_ips = self.run_blocking(ctrl.collect_tun_bypass_ips());
+            let (bypass_res, helper_dead) = {
+                let guard_slot = self.tun_guard.lock().unwrap();
+                if let Some(ref guard) = *guard_slot {
+                    let r = guard.add_bypass_ips(&bypass_ips);
+                    let dead = r.is_err() && guard.is_helper_disconnected();
+                    (r, dead)
+                } else {
+                    (Ok(()), false)
+                }
+            };
+            if let Err(e) = bypass_res {
+                if helper_dead {
+                    self.stop_proxy_locked(ctrl);
+                }
+                return Err(e);
+            }
         }
-        self.run_blocking(ctrl.stop());
-        if let Some(g) = guard {
-            g.stop_and_join();
+        let res = self.run_blocking(ctrl.hot_swap_upstream());
+        if res.is_err() {
+            // Immediately restore OS TUN routes/DNS and system proxy on any hot-swap error
+            // so host connectivity is never left blackholed.
+            self.stop_proxy_locked(ctrl);
         }
+        res
     }
 
     fn trigger_app_ota(&self, download_url: String) -> Result<String, String> {
@@ -608,6 +669,7 @@ fn main() {
     let bridge = Arc::new(DesktopBridge {
         rt: rt.clone(),
         data_dir,
+        lifecycle_lock: Mutex::new(()),
         tun_guard: Mutex::new(None),
         sysproxy_active: AtomicBool::new(false),
     });

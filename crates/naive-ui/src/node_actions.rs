@@ -231,25 +231,21 @@ pub(crate) fn wire_node_callbacks(
             sync_live_ui(&win, &c);
 
             if was_edit {
-                let is_active = c.config().active_node_id == saved_id;
-                if is_active && c.is_running_sync() {
-                    if b.is_android() {
-                        win.set_toast_message(
-                            "节点修改已保存；当前节点正在运行，请关闭并重新开启总开关以应用新配置。"
-                                .into(),
-                        );
-                    } else if !tg.swap(true, Ordering::AcqRel) {
-                        win.set_toast_message("节点修改已保存，正在自动重启代理生效...".into());
+                let cfg = c.config();
+                let affects_live_upstream = cfg.active_node().is_some_and(|n| n.id == saved_id)
+                    || cfg.backup_node().is_some_and(|n| n.id == saved_id);
+                if affects_live_upstream && c.is_running_sync() {
+                    if !tg.swap(true, Ordering::AcqRel) {
+                        win.set_toast_message("正在无感热切换节点...".into());
                         let w2 = w.clone();
                         let c2 = c.clone();
                         let b2 = b.clone();
                         let tg2 = tg.clone();
                         std::thread::spawn(move || {
                             let _guard = AtomicResetGuard(tg2);
-                            b2.stop_proxy(c2.clone());
-                            let msg = match b2.start_proxy(c2.clone()) {
-                                Ok(()) => "节点修改已保存并自动重启代理生效！".to_string(),
-                                Err(e) => format!("节点修改已保存，但自动重启失败：{e}"),
+                            let msg = match b2.hot_swap_node(c2.clone()) {
+                                Ok(()) => "节点修改已保存并热重载生效！".to_string(),
+                                Err(e) => format!("节点修改已保存，但热重载失败：{e}"),
                             };
                             let _ = slint::invoke_from_event_loop(move || {
                                 if let Some(win) = w2.upgrade() {
@@ -259,7 +255,7 @@ pub(crate) fn wire_node_callbacks(
                             });
                         });
                     } else {
-                        win.set_toast_message("节点修改已保存（重启总开关后生效）。".into());
+                        win.set_toast_message("节点修改已保存（当前正在切换代理，请稍后重试）。".into());
                     }
                 } else {
                     win.set_toast_message("节点修改已保存！".into());
@@ -334,7 +330,19 @@ pub(crate) fn wire_node_callbacks(
         let tg = toggling.clone();
         win.on_select_primary_node(move |id| {
             let id_s = id.to_string();
-            let already_active = c.config().active_node_id == id_s;
+            let already_active = c.config().active_node().is_some_and(|n| n.id == id_s);
+            let need_hot_swap = c.is_running_sync() && !already_active;
+            let swap_guard = if need_hot_swap {
+                if tg.swap(true, Ordering::AcqRel) {
+                    if let Some(win) = w.upgrade() {
+                        win.set_toast_message("代理正在切换中，请稍后再试...".into());
+                    }
+                    return;
+                }
+                Some(AtomicResetGuard(tg.clone()))
+            } else {
+                None
+            };
             if let Err(e) = c.update_config(|cfg| {
                 cfg.active_node_id = id_s.clone();
                 if cfg.backup_node_id == id_s {
@@ -349,35 +357,24 @@ pub(crate) fn wire_node_callbacks(
             if let Some(win) = w.upgrade() {
                 sync_static_ui(&win, &c);
                 sync_live_ui(&win, &c);
-                if c.is_running_sync() && !already_active {
-                    if b.is_android() {
-                        win.set_toast_message(
-                            "已切换为主节点；代理运行中，请关闭并重新开启总开关以应用新节点。"
-                                .into(),
-                        );
-                    } else if !tg.swap(true, Ordering::AcqRel) {
-                        win.set_toast_message("已切换主节点，正在自动重启代理生效...".into());
-                        let w2 = w.clone();
-                        let c2 = c.clone();
-                        let b2 = b.clone();
-                        let tg2 = tg.clone();
-                        std::thread::spawn(move || {
-                            let _guard = AtomicResetGuard(tg2);
-                            b2.stop_proxy(c2.clone());
-                            let msg = match b2.start_proxy(c2.clone()) {
-                                Ok(()) => "主节点已切换并自动重启代理生效！".to_string(),
-                                Err(e) => format!("主节点已保存，但自动重启失败：{e}"),
-                            };
-                            let _ = slint::invoke_from_event_loop(move || {
-                                if let Some(win) = w2.upgrade() {
-                                    sync_live_ui(&win, &c2);
-                                    win.set_toast_message(msg.into());
-                                }
-                            });
+                if let Some(guard) = swap_guard {
+                    win.set_toast_message("正在无感热切换节点...".into());
+                    let w2 = w.clone();
+                    let c2 = c.clone();
+                    let b2 = b.clone();
+                    std::thread::spawn(move || {
+                        let _guard = guard;
+                        let msg = match b2.hot_swap_node(c2.clone()) {
+                            Ok(()) => "节点已热切换并立即生效！".to_string(),
+                            Err(e) => format!("主节点已保存，但热切换失败：{e}"),
+                        };
+                        let _ = slint::invoke_from_event_loop(move || {
+                            if let Some(win) = w2.upgrade() {
+                                sync_live_ui(&win, &c2);
+                                win.set_toast_message(msg.into());
+                            }
                         });
-                    } else {
-                        win.set_toast_message("已切换为主节点（重启总开关后生效）。".into());
-                    }
+                    });
                 } else {
                     win.set_toast_message("已切换为主节点。".into());
                 }

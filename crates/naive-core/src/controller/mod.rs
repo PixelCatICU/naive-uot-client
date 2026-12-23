@@ -50,10 +50,13 @@ struct CachedVersion {
 }
 
 struct RunningSession {
-    naive: NaiveProcess,
+    naive: Option<NaiveProcess>,
     ctx: Arc<RouterContext>,
-    tasks: Vec<JoinHandle<()>>,
+    inbound_tasks: Vec<JoinHandle<()>>,
+    aux_tasks: Vec<JoinHandle<()>>,
     server_ips: Vec<IpAddr>,
+    so_mark: u32,
+    outbound_ifindex: u32,
 }
 
 pub struct EngineController {
@@ -258,7 +261,7 @@ impl EngineController {
         // `outbound_ifindex != 0` (macOS TUN DNS already set to 172.19.0.2), resolve via a bound
         // CN UDP DNS query instead of OS `lookup_host` to avoid a startup DNS deadlock.
         let mut server_ips = Vec::new();
-        let bootstrap_dns = if outbound_ifindex != 0 {
+        let bootstrap_dns = if outbound_ifindex != 0 || so_mark != 0 {
             let empty_rules = Arc::new(RwLock::new(RuleEngine::build(&cfg, &self.rules_dir, &[])));
             Some(SplitDnsService::new_with_outbound(
                 cfg.dns.clone(),
@@ -309,9 +312,9 @@ impl EngineController {
             self.logs.clone(),
         );
 
-        let mut tasks = Vec::new();
+        let mut aux_tasks = Vec::new();
         if let Some(h) = upstream.spawn_failover_loop() {
-            tasks.push(h);
+            aux_tasks.push(h);
         }
 
         let up_dns = upstream.clone();
@@ -335,10 +338,11 @@ impl EngineController {
             outbound_ifindex,
         });
 
-        tasks.push(probe::spawn_tunnel_prewarm(ctx.upstream.primary_addr));
+        aux_tasks.push(probe::spawn_tunnel_prewarm(ctx.upstream.primary_addr));
 
+        let mut inbound_tasks = Vec::new();
         let mixed_ctx = ctx.clone();
-        tasks.push(tokio::spawn(async move {
+        inbound_tasks.push(tokio::spawn(async move {
             if let Err(e) = serve_mixed_listener(mixed_ctx.clone(), mixed_listener).await {
                 mixed_ctx
                     .logs
@@ -348,16 +352,19 @@ impl EngineController {
 
         if let Some((rx, tx)) = tun_channels {
             let tun_ctx = ctx.clone();
-            tasks.push(tokio::spawn(async move {
+            inbound_tasks.push(tokio::spawn(async move {
                 run_tun_stack(tun_ctx, rx, tx).await;
             }));
         }
 
         *self.session.lock().unwrap() = Some(RunningSession {
-            naive,
+            naive: Some(naive),
             ctx,
-            tasks,
+            inbound_tasks,
+            aux_tasks,
             server_ips,
+            so_mark,
+            outbound_ifindex,
         });
         let _ = self.update_config(|c| c.enabled = true);
         self.logs.push(
@@ -371,6 +378,153 @@ impl EngineController {
         Ok(())
     }
 
+    /// Seamlessly hot-swap the upstream `naive` process, backup failover config, and anti-loop
+    /// routing rules without tearing down local `mixed_listener` or `tun_stack` inbound tasks.
+    pub async fn hot_swap_upstream(&self) -> Result<(), String> {
+        let _life = self.lifecycle.lock().await;
+
+        let (session_dns, primary_socks_port, so_mark, outbound_ifindex) = {
+            let guard = self.session.lock().unwrap();
+            let Some(ref sess) = *guard else {
+                return Ok(());
+            };
+            (
+                sess.ctx.dns.clone(),
+                sess.ctx.upstream.primary_addr.port(),
+                sess.so_mark,
+                sess.outbound_ifindex,
+            )
+        };
+
+        let cfg = self.config();
+        let primary = cfg
+            .active_node()
+            .cloned()
+            .ok_or_else(|| "请先在「节点管理」添加并选择一个可用节点".to_string())?;
+        let backup = cfg.backup_node().cloned();
+        let bin_path = locate_naive_binary(&cfg.naive_bin_path, &self.data_dir).ok_or_else(|| {
+            "未找到 naive 内核二进制，请先在「自动更新」中下载或检查安装包".to_string()
+        })?;
+
+        let mut new_server_ips = Vec::new();
+        let bootstrap_dns = if outbound_ifindex != 0 || so_mark != 0 {
+            Some(session_dns.as_ref())
+        } else {
+            None
+        };
+        let primary_resolved_ip = self
+            .resolve_node_ips(&primary, bootstrap_dns, &mut new_server_ips)
+            .await;
+        let backup_resolved_ip = if let Some(ref b) = backup {
+            self.resolve_node_ips(b, bootstrap_dns, &mut new_server_ips)
+                .await
+        } else {
+            None
+        };
+
+        // Extract only the old upstream naive process & aux tasks; inbound_tasks (mixed + TUN) stay alive!
+        let (old_naive, old_aux_tasks) = {
+            let mut guard = self.session.lock().unwrap();
+            let Some(ref mut sess) = *guard else {
+                return Ok(());
+            };
+            (sess.naive.take(), std::mem::take(&mut sess.aux_tasks))
+        };
+
+        for t in &old_aux_tasks {
+            t.abort();
+        }
+        for t in old_aux_tasks {
+            let _ = tokio::time::timeout(Duration::from_secs(1), t).await;
+        }
+        if let Some(naive) = old_naive {
+            naive.stop().await;
+        }
+
+        // Keep listening port aligned with the live UpstreamManager primary_addr.
+        let mut naive_cfg = cfg.clone();
+        naive_cfg.primary_socks_port = primary_socks_port;
+        let run_dir = self.data_dir.join("run");
+        let new_naive = match NaiveProcess::start_with_ips(
+            &bin_path,
+            &naive_cfg,
+            &primary,
+            backup.as_ref(),
+            primary_resolved_ip,
+            backup_resolved_ip,
+            &run_dir,
+            self.logs.clone(),
+        )
+        .await
+        {
+            Ok(p) => p,
+            Err(e) => {
+                self.logs.push(
+                    LogCategory::Router,
+                    format!("无感热切换节点失败: {e}"),
+                );
+                // Tear down the remaining session (mixed + TUN inbound tasks) so a failed
+                // hot-swap never leaves a zombie session blackholing traffic.
+                self.stop_locked().await;
+                return Err(e);
+            }
+        };
+
+        let new_rules = RuleEngine::build(&cfg, &self.rules_dir, &new_server_ips);
+        let new_stats = new_rules.stats();
+        let backup_socks = backup
+            .as_ref()
+            .map(|_| format!("127.0.0.1:{}", cfg.backup_socks_port));
+
+        let swap_outcome = {
+            let mut guard = self.session.lock().unwrap();
+            if let Some(ref mut sess) = *guard {
+                sess.naive = Some(new_naive);
+                sess.server_ips = new_server_ips;
+                sess.ctx
+                    .upstream
+                    .reconfigure_backup(backup_socks, cfg.failover_enabled && backup.is_some());
+                let prev_rules = std::mem::replace(&mut *sess.ctx.rules.write().unwrap(), new_rules);
+                sess.ctx.dns.clear_cache();
+                sess.ctx.direct_dns_cache.clear();
+                *self.last_rule_stats.write().unwrap() = new_stats;
+
+                let mut new_aux = Vec::new();
+                if let Some(h) = sess.ctx.upstream.spawn_failover_loop() {
+                    new_aux.push(h);
+                }
+                new_aux.push(probe::spawn_tunnel_prewarm(sess.ctx.upstream.primary_addr));
+                sess.aux_tasks = new_aux;
+                Ok(prev_rules)
+            } else {
+                Err(new_naive)
+            }
+        };
+
+        let old_rules = match swap_outcome {
+            Ok(prev) => prev,
+            Err(orphan) => {
+                orphan.stop().await;
+                return Ok(());
+            }
+        };
+
+        drop(old_rules);
+        crate::mem::release_unused_memory_to_os();
+        self.logs.push(
+            LogCategory::Router,
+            format!(
+                "已无感热切换节点：{}{}",
+                primary.display_label(),
+                backup
+                    .as_ref()
+                    .map(|b| format!(" (备用: {})", b.display_label()))
+                    .unwrap_or_default()
+            ),
+        );
+        Ok(())
+    }
+
     pub async fn stop(&self) {
         let _life = self.lifecycle.lock().await;
         self.stop_locked().await;
@@ -379,14 +533,22 @@ impl EngineController {
     async fn stop_locked(&self) {
         let prev = self.session.lock().unwrap().take();
         if let Some(sess) = prev {
-            for t in &sess.tasks {
+            for t in &sess.aux_tasks {
+                t.abort();
+            }
+            for t in &sess.inbound_tasks {
                 t.abort();
             }
             // Deterministically await aborted tasks so listeners and TUN channels drop before returning
-            for t in sess.tasks {
+            for t in sess.aux_tasks {
                 let _ = tokio::time::timeout(Duration::from_secs(2), t).await;
             }
-            sess.naive.stop().await;
+            for t in sess.inbound_tasks {
+                let _ = tokio::time::timeout(Duration::from_secs(2), t).await;
+            }
+            if let Some(naive) = sess.naive {
+                naive.stop().await;
+            }
             drop(sess.ctx);
             crate::mem::release_unused_memory_to_os();
             self.logs.push(LogCategory::Router, "代理服务已彻底停止");
@@ -492,7 +654,7 @@ impl EngineController {
         if let Some(ref mut sess) = *guard {
             return RuntimeSnapshot {
                 running: true,
-                naive_running: sess.naive.is_running(),
+                naive_running: sess.naive.as_mut().is_some_and(|n| n.is_running()),
                 active_node_label: active_label,
                 using_backup: sess.ctx.upstream.is_using_backup(),
                 naive_version: naive_ver,
@@ -606,10 +768,13 @@ mod tests {
         #[cfg(unix)]
         {
             *ctrl.session.lock().unwrap() = Some(RunningSession {
-                naive,
+                naive: Some(naive),
                 ctx,
-                tasks: Vec::new(),
+                inbound_tasks: Vec::new(),
+                aux_tasks: Vec::new(),
                 server_ips,
+                so_mark: 0,
+                outbound_ifindex: 0,
             });
 
             // Switch live to Global mode: proxy server IP MUST stay Direct (anti-loop),
@@ -784,6 +949,257 @@ mod tests {
             assert_eq!(sess.ctx.dns.outbound_ifindex, 0);
         }
         ctrl.stop().await;
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn test_hot_swap_upstream_noop_when_stopped() {
+        let dir = std::env::temp_dir().join(format!(
+            "naive_ctrl_hotswap_noop_{}_{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let ctrl = EngineController::new(dir.clone());
+        assert!(!ctrl.is_running_sync());
+        assert!(ctrl.hot_swap_upstream().await.is_ok());
+        assert!(!ctrl.is_running_sync());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn test_hot_swap_upstream_keeps_inbound_alive_and_updates_server_ips_and_backup() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!(
+            "naive_ctrl_hotswap_live_{}_{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let ctrl = EngineController::new(dir.clone());
+        let script = dir.join("fake_naive_hotswap.sh");
+        std::fs::write(
+            &script,
+            "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo \"naive test\"; exit 0; fi\nexec sleep 30\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let mixed_port = probe::allocate_ephemeral_port().unwrap();
+        let primary_socks_port = probe::allocate_ephemeral_port().unwrap();
+        let backup_socks_port = probe::allocate_ephemeral_port().unwrap();
+
+        let node1 = crate::config::NodeConfig {
+            id: "n1".into(),
+            remark: "Tokyo".into(),
+            protocol: "https".into(),
+            server: "203.0.113.11".into(),
+            port: 443,
+            username: String::new(),
+            password: String::new(),
+            padding: true,
+            uot_version: 2,
+            insecure_concurrency: 1,
+            extra_headers: String::new(),
+            host_resolver_ip: String::new(),
+            no_post_quantum: false,
+        };
+        let node2 = crate::config::NodeConfig {
+            id: "n2".into(),
+            remark: "Osaka".into(),
+            protocol: "https".into(),
+            server: "198.51.100.22".into(),
+            port: 8443,
+            username: String::new(),
+            password: String::new(),
+            padding: true,
+            uot_version: 2,
+            insecure_concurrency: 1,
+            extra_headers: String::new(),
+            host_resolver_ip: String::new(),
+            no_post_quantum: false,
+        };
+        let node3 = crate::config::NodeConfig {
+            id: "n3".into(),
+            remark: "Backup".into(),
+            protocol: "https".into(),
+            server: "192.0.2.33".into(),
+            port: 443,
+            username: String::new(),
+            password: String::new(),
+            padding: true,
+            uot_version: 2,
+            insecure_concurrency: 1,
+            extra_headers: String::new(),
+            host_resolver_ip: String::new(),
+            no_post_quantum: false,
+        };
+
+        ctrl.update_config(|c| {
+            c.naive_bin_path = script.to_string_lossy().into_owned();
+            c.routing_mode = RoutingMode::Global;
+            c.mixed_port = mixed_port;
+            c.primary_socks_port = primary_socks_port;
+            c.backup_socks_port = backup_socks_port;
+            c.nodes = vec![node1];
+            c.active_node_id = "n1".into();
+            c.backup_node_id = String::new();
+            c.failover_enabled = false;
+        })
+        .unwrap();
+
+        ctrl.start_with_tun_opts(None, 0, 0).await.unwrap();
+
+        let (ctx_ptr_before, inbound_count_before) = {
+            let guard = ctrl.session.lock().unwrap();
+            let sess = guard.as_ref().expect("running session");
+            assert_eq!(sess.inbound_tasks.len(), 1);
+            assert!(!sess.inbound_tasks[0].is_finished());
+            assert_eq!(sess.aux_tasks.len(), 1); // pre-warm only (failover disabled)
+            // Populate direct_dns_cache to verify hot_swap clears it
+            sess.ctx.direct_dns_cache.insert(
+                "stale.example.cn",
+                vec!["1.2.3.4".parse::<IpAddr>().unwrap()],
+            );
+            (Arc::as_ptr(&sess.ctx) as usize, sess.inbound_tasks.len())
+        };
+
+        let ip1: IpAddr = "203.0.113.11".parse().unwrap();
+        let ip2: IpAddr = "198.51.100.22".parse().unwrap();
+        let ip3: IpAddr = "192.0.2.33".parse().unwrap();
+        assert_eq!(ctrl.live_server_ips(), vec![ip1]);
+        assert_eq!(ctrl.decide_live(None, Some(ip1), false, 443), Some(Action::Direct));
+        assert_eq!(ctrl.decide_live(None, Some(ip2), false, 8443), Some(Action::Proxy));
+
+        // Replace nodes with n2 (active) and n3 (backup) and enable failover
+        ctrl.update_config(|c| {
+            c.nodes = vec![node2, node3];
+            c.active_node_id = "n2".into();
+            c.backup_node_id = "n3".into();
+            c.failover_enabled = true;
+        })
+        .unwrap();
+
+        ctrl.hot_swap_upstream().await.unwrap();
+
+        // Mixed listener must remain alive and connectable on the same port without rebinding!
+        let _conn = tokio::net::TcpStream::connect(("127.0.0.1", mixed_port))
+            .await
+            .expect("mixed listener must stay alive across hot-swap");
+
+        // Verify RouterContext identity, inbound_tasks untouched, aux_tasks respawned with failover + pre-warm,
+        // direct_dns_cache cleared, and server_ips + anti-loop rules updated to n2 + n3.
+        {
+            let guard = ctrl.session.lock().unwrap();
+            let sess = guard.as_ref().expect("running session after hot-swap");
+            assert_eq!(Arc::as_ptr(&sess.ctx) as usize, ctx_ptr_before);
+            assert_eq!(sess.inbound_tasks.len(), inbound_count_before);
+            assert!(!sess.inbound_tasks[0].is_finished());
+            assert_eq!(sess.aux_tasks.len(), 2); // failover loop + pre-warm
+            assert!(sess.ctx.direct_dns_cache.is_empty());
+            assert!(!sess.ctx.upstream.is_using_backup());
+            assert!(sess.naive.is_some());
+        }
+
+        assert_eq!(ctrl.live_server_ips(), vec![ip2, ip3]);
+        assert_eq!(ctrl.decide_live(None, Some(ip2), false, 8443), Some(Action::Direct));
+        assert_eq!(ctrl.decide_live(None, Some(ip3), false, 443), Some(Action::Direct));
+        assert_eq!(ctrl.decide_live(None, Some(ip1), false, 443), Some(Action::Proxy));
+
+        let snap = ctrl.snapshot();
+        assert!(snap.running);
+        assert!(snap.naive_running);
+        assert_eq!(snap.active_node_label, "Osaka");
+
+        ctrl.stop().await;
+        assert!(!ctrl.is_running_sync());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn test_hot_swap_upstream_failure_cleans_up_session_completely() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!(
+            "naive_ctrl_hotswap_fail_{}_{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let ctrl = EngineController::new(dir.clone());
+        let good_script = dir.join("fake_naive_good.sh");
+        std::fs::write(
+            &good_script,
+            "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo \"naive test\"; exit 0; fi\nexec sleep 30\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&good_script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        // Executable file with nonexistent shebang: passes `locate_naive_binary` but fails `Command::spawn`.
+        let broken_script = dir.join("fake_naive_broken.sh");
+        std::fs::write(&broken_script, "#!/nonexistent/naive_test_interpreter\n").unwrap();
+        std::fs::set_permissions(&broken_script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let mixed_port = probe::allocate_ephemeral_port().unwrap();
+        let primary_socks_port = probe::allocate_ephemeral_port().unwrap();
+
+        ctrl.update_config(|c| {
+            c.naive_bin_path = good_script.to_string_lossy().into_owned();
+            c.mixed_port = mixed_port;
+            c.primary_socks_port = primary_socks_port;
+            c.nodes = vec![crate::config::NodeConfig {
+                id: "n1".into(),
+                remark: "Start".into(),
+                protocol: "https".into(),
+                server: "203.0.113.11".into(),
+                port: 443,
+                username: String::new(),
+                password: String::new(),
+                padding: true,
+                uot_version: 2,
+                insecure_concurrency: 1,
+                extra_headers: String::new(),
+                host_resolver_ip: String::new(),
+                no_post_quantum: false,
+            }];
+            c.active_node_id = "n1".into();
+        })
+        .unwrap();
+
+        ctrl.start_with_tun_opts(None, 0, 0).await.unwrap();
+        assert!(ctrl.is_running_sync());
+
+        // Point to broken binary so NaiveProcess::start_with_ips fails after old_naive.stop().
+        ctrl.update_config(|c| {
+            c.naive_bin_path = broken_script.to_string_lossy().into_owned();
+        })
+        .unwrap();
+
+        let err = ctrl
+            .hot_swap_upstream()
+            .await
+            .expect_err("hot_swap_upstream must fail when new naive spawn fails");
+        assert!(err.contains("failed to spawn naive binary"), "unexpected err: {err}");
+
+        // Session must be completely stopped (no zombie mixed/TUN tasks, enabled=false).
+        assert!(!ctrl.is_running_sync());
+        assert!(!ctrl.config().enabled);
+        assert!(
+            tokio::net::TcpStream::connect(("127.0.0.1", mixed_port))
+                .await
+                .is_err(),
+            "mixed listener must be closed after failed hot_swap rollback"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

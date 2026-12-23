@@ -247,6 +247,21 @@ pub async fn dial_direct_happy_eyeballs(
     outbound_ifindex: u32,
     timeout: Duration,
 ) -> io::Result<TcpStream> {
+    dial_happy_eyeballs_with(addrs, timeout, move |addr, rem| {
+        dial_direct_tcp(addr, so_mark, outbound_ifindex, rem)
+    })
+    .await
+}
+
+async fn dial_happy_eyeballs_with<F, Fut>(
+    addrs: &[SocketAddr],
+    timeout: Duration,
+    dial_fn: F,
+) -> io::Result<TcpStream>
+where
+    F: Fn(SocketAddr, Duration) -> Fut + Send + Sync + Clone + 'static,
+    Fut: std::future::Future<Output = io::Result<TcpStream>> + Send + 'static,
+{
     let ordered = interleave_addrs(addrs);
     match ordered.len() {
         0 => {
@@ -255,7 +270,7 @@ pub async fn dial_direct_happy_eyeballs(
                 "no target addresses to dial",
             ))
         }
-        1 => return dial_direct_tcp(ordered[0], so_mark, outbound_ifindex, timeout).await,
+        1 => return dial_fn(ordered[0], timeout).await,
         _ => {}
     }
 
@@ -264,6 +279,7 @@ pub async fn dial_direct_happy_eyeballs(
     let mut last_err: Option<io::Error> = None;
 
     let first_addr = ordered[0];
+    let first_dial = dial_fn.clone();
     let mut next_idx = 1usize;
     set.spawn(async move {
         let rem = deadline.saturating_duration_since(tokio::time::Instant::now());
@@ -273,7 +289,7 @@ pub async fn dial_direct_happy_eyeballs(
                 "direct TCP connect timeout",
             ));
         }
-        dial_direct_tcp(first_addr, so_mark, outbound_ifindex, rem).await
+        first_dial(first_addr, rem).await
     });
     let mut next_start = tokio::time::Instant::now() + HAPPY_EYEBALLS_DELAY;
 
@@ -288,6 +304,7 @@ pub async fn dial_direct_happy_eyeballs(
 
         if next_idx < ordered.len() && (set.is_empty() || now >= next_start) {
             let addr = ordered[next_idx];
+            let dial = dial_fn.clone();
             next_idx += 1;
             set.spawn(async move {
                 let rem = deadline.saturating_duration_since(tokio::time::Instant::now());
@@ -297,7 +314,7 @@ pub async fn dial_direct_happy_eyeballs(
                         "direct TCP connect timeout",
                     ));
                 }
-                dial_direct_tcp(addr, so_mark, outbound_ifindex, rem).await
+                dial(addr, rem).await
             });
             next_start = tokio::time::Instant::now() + HAPPY_EYEBALLS_DELAY;
             continue;
@@ -537,7 +554,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn happy_eyeballs_falls_back_quickly_past_blackhole_to_local_listener() {
+    async fn happy_eyeballs_falls_back_quickly_past_closed_loopback_to_local_listener() {
+        // Reserve and immediately close an ephemeral loopback port (guaranteed TUN-proof ECONNREFUSED).
+        let closed_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let closed_addr = closed_listener.local_addr().unwrap();
+        drop(closed_listener);
+
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let local_addr = listener.local_addr().unwrap();
         let accept_task = tokio::spawn(async move {
@@ -545,23 +567,61 @@ mod tests {
             sock.write_all(b"ok").await.unwrap();
         });
 
-        // RFC 5737 TEST-NET-1 blackhole address first, working local listener second.
-        let blackhole = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1)), 81);
         let t0 = Instant::now();
         let mut stream = dial_direct_happy_eyeballs(
-            &[blackhole, local_addr],
+            &[closed_addr, local_addr],
             0,
             0,
             Duration::from_secs(3),
         )
         .await
-        .expect("Happy Eyeballs should quickly succeed via working local listener");
+        .expect("Happy Eyeballs should quickly fall back to working local listener");
         let elapsed = t0.elapsed();
 
         assert_eq!(stream.peer_addr().unwrap(), local_addr);
         assert!(
             elapsed < Duration::from_secs(1),
-            "Happy Eyeballs took too long ({elapsed:?}), should have raced past blackhole in ~150ms"
+            "Happy Eyeballs took too long ({elapsed:?}), should have fallen back immediately"
+        );
+
+        let mut buf = [0u8; 2];
+        stream.read_exact(&mut buf).await.unwrap();
+        assert_eq!(&buf, b"ok");
+        accept_task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn happy_eyeballs_staggers_and_races_past_stalled_candidate() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let local_addr = listener.local_addr().unwrap();
+        let accept_task = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            sock.write_all(b"ok").await.unwrap();
+        });
+
+        // Distinct candidate 0 that stalls forever (simulates a blackholed remote IP deterministically
+        // without relying on host routing tables or being intercepted by an active host TUN).
+        let stalled_addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), local_addr.port().wrapping_add(1).max(1));
+        let t0 = Instant::now();
+        let mut stream = dial_happy_eyeballs_with(
+            &[stalled_addr, local_addr],
+            Duration::from_secs(3),
+            move |addr, rem| async move {
+                if addr == stalled_addr {
+                    std::future::pending::<io::Result<TcpStream>>().await
+                } else {
+                    dial_direct_tcp(addr, 0, 0, rem).await
+                }
+            },
+        )
+        .await
+        .expect("Happy Eyeballs should race past stalled candidate after 150ms stagger");
+        let elapsed = t0.elapsed();
+
+        assert_eq!(stream.peer_addr().unwrap(), local_addr);
+        assert!(
+            elapsed >= Duration::from_millis(120) && elapsed < Duration::from_secs(1),
+            "Happy Eyeballs elapsed ({elapsed:?}) should reflect ~150ms RFC 8305 stagger"
         );
 
         let mut buf = [0u8; 2];

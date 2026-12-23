@@ -10,10 +10,15 @@ use super::scm_rights::{
 };
 #[cfg(target_os = "macos")]
 use super::{
-    format_bypass_csv, install_helper_signal_handlers, is_routable_bypass_v4, poll_fd, set_cloexec,
-    set_nonblocking, validate_tun_helper_args, wait_for_helper_shutdown, write_nonblocking,
-    DesktopTunGuard, DesktopTunHandle, DesktopTunOpen, OwnedTunFd, TUN_MTU_MAX, TUN_MTU_MIN,
+    format_bypass_csv, install_helper_signal_handlers, is_routable_bypass_v4, poll_fd,
+    run_helper_control_loop, set_cloexec, set_nonblocking, validate_tun_helper_args,
+    write_helper_reply, write_nonblocking, DesktopTunGuard, DesktopTunHandle, DesktopTunOpen,
+    OwnedTunFd, TUN_MTU_MAX, TUN_MTU_MIN,
 };
+#[cfg(target_os = "macos")]
+use std::collections::HashSet;
+#[cfg(target_os = "macos")]
+use std::net::Ipv4Addr;
 #[cfg(target_os = "macos")]
 use std::os::fd::AsRawFd;
 #[cfg(target_os = "macos")]
@@ -23,7 +28,7 @@ use std::path::Path;
 #[cfg(target_os = "macos")]
 use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(target_os = "macos")]
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 #[cfg(target_os = "macos")]
 use std::time::Duration;
 #[cfg(target_os = "macos")]
@@ -124,7 +129,10 @@ enum MacosAddedRoute {
 #[cfg(target_os = "macos")]
 pub(super) struct MacosRouteCleanupGuard {
     utun_ifname: String,
+    orig_gateway_v4: Option<String>,
+    orig_iface: String,
     added_routes: Vec<MacosAddedRoute>,
+    added_host_v4: HashSet<Ipv4Addr>,
     service_name: Option<String>,
     saved_dns: MacosSavedDns,
     dns_modified: bool,
@@ -135,17 +143,65 @@ pub(super) struct MacosRouteCleanupGuard {
 impl MacosRouteCleanupGuard {
     fn new(
         utun_ifname: String,
+        orig_gateway_v4: Option<String>,
+        orig_iface: String,
         service_name: Option<String>,
         saved_dns: MacosSavedDns,
     ) -> Self {
         Self {
             utun_ifname,
+            orig_gateway_v4,
+            orig_iface,
             added_routes: Vec::new(),
+            added_host_v4: HashSet::new(),
             service_name,
             saved_dns,
             dns_modified: false,
             cleaned: false,
         }
+    }
+
+    pub(super) fn add_bypass_ips(&mut self, ips: &[IpAddr]) -> Result<(), String> {
+        if self.cleaned {
+            return Err("macOS TUN 路由已清理，无法增量添加绕过路由".to_string());
+        }
+        for ip in ips {
+            let IpAddr::V4(v4) = *ip else {
+                continue;
+            };
+            if !is_routable_bypass_v4(v4) || self.added_host_v4.contains(&v4) {
+                continue;
+            }
+            let ip_str = v4.to_string();
+            let output = if let Some(ref gw) = self.orig_gateway_v4 {
+                std::process::Command::new("route")
+                    .args(["-n", "add", "-host", &ip_str, gw])
+                    .output()
+            } else {
+                std::process::Command::new("route")
+                    .args(["-n", "add", "-host", &ip_str, "-interface", &self.orig_iface])
+                    .output()
+            }
+            .map_err(|e| format!("执行 route -n add -host {ip_str} 失败：{e}"))?;
+
+            if output.status.success() {
+                self.added_host_v4.insert(v4);
+                self.added_routes.push(MacosAddedRoute::HostV4(ip_str));
+            } else {
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                if stderr.contains("File exists") {
+                    self.added_host_v4.insert(v4);
+                } else {
+                    let detail = stderr.trim();
+                    return Err(if detail.is_empty() {
+                        format!("添加 macOS 绕过路由 {ip_str} 失败（退出码 {:?}）", output.status.code())
+                    } else {
+                        format!("添加 macOS 绕过路由 {ip_str} 失败：{detail}")
+                    });
+                }
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn cleanup(&mut self) {
@@ -398,46 +454,26 @@ fn setup_macos_tun_and_routes(
         .status();
 
     // 5. Install cleanup guard BEFORE adding routes/DNS so any error rolls back deterministically.
-    let mut cleanup = MacosRouteCleanupGuard::new(ifname.clone(), service_name.clone(), saved_dns);
+    let gw_v4 = default_route
+        .gateway
+        .as_deref()
+        .filter(|g| g.parse::<Ipv4Addr>().is_ok())
+        .map(ToString::to_string);
+    let mut cleanup = MacosRouteCleanupGuard::new(
+        ifname.clone(),
+        gw_v4,
+        default_route.interface.clone(),
+        service_name.clone(),
+        saved_dns,
+    );
 
     // 5a. IPv4 host bypass routes FIRST (strict anti-loop ordering).
     // Note: Global IPv6 is NOT hijacked into utunN (only FakeIP `fc00::/18` is routed to utunN),
     // so we intentionally do NOT install `-inet6 -host ... -interface` routes that would mark
     // remote IPv6 endpoints on-link and blackhole them via NDP.
-    let gw_v4 = default_route
-        .gateway
-        .as_deref()
-        .filter(|g| g.parse::<std::net::Ipv4Addr>().is_ok());
-    for ip in bypass_ips {
-        if let IpAddr::V4(v4) = *ip {
-            if !is_routable_bypass_v4(v4) {
-                continue;
-            }
-            let ip_str = v4.to_string();
-            let ok = if let Some(gw) = gw_v4 {
-                std::process::Command::new("route")
-                    .args(["-n", "add", "-host", &ip_str, gw])
-                    .status()
-                    .map(|s| s.success())
-                    .unwrap_or(false)
-            } else {
-                std::process::Command::new("route")
-                    .args([
-                        "-n",
-                        "add",
-                        "-host",
-                        &ip_str,
-                        "-interface",
-                        &default_route.interface,
-                    ])
-                    .status()
-                    .map(|s| s.success())
-                    .unwrap_or(false)
-            };
-            if ok {
-                cleanup.added_routes.push(MacosAddedRoute::HostV4(ip_str));
-            }
-        }
+    if let Err(e) = cleanup.add_bypass_ips(bypass_ips) {
+        unsafe { libc::close(raw_fd) };
+        return Err(e);
     }
 
     // 5b. Split-default IPv4 routes + FakeIP route + best-effort IPv6 FakeIP route.
@@ -654,8 +690,8 @@ fn spawn_macos_tun_threads(
             stop_flag: stop,
             reader_join: Some(reader_join),
             writer_join: Some(writer_join),
-            helper_ctrl,
-            direct_cleanup,
+            helper_ctrl: Mutex::new(helper_ctrl),
+            direct_cleanup: direct_cleanup.map(|g| Arc::new(Mutex::new(g))),
         },
         outbound_ifindex,
         so_mark: 0,
@@ -761,16 +797,11 @@ pub(super) fn run_tun_helper_cli(args: &[String]) -> i32 {
         return 1;
     }
 
-    wait_for_helper_shutdown(stream.as_raw_fd());
+    run_helper_control_loop(&mut stream, |ips| setup.cleanup.add_bypass_ips(ips));
 
-    // Deterministically restore original DNS & delete all added routes BEFORE sending "OK".
+    // Deterministically restore original DNS & delete all added routes BEFORE sending "OK\n".
     setup.cleanup.cleanup();
-    {
-        use std::io::Write;
-        let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
-        let _ = stream.write_all(b"OK");
-        let _ = stream.flush();
-    }
+    write_helper_reply(&mut stream, b"OK\n");
     0
 }
 

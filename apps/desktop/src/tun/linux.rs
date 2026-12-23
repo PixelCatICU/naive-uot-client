@@ -8,12 +8,15 @@ use super::scm_rights::{
 };
 #[cfg(target_os = "linux")]
 use super::{
-    format_bypass_csv, install_helper_signal_handlers, is_routable_bypass_v4, poll_fd, set_cloexec,
-    set_nonblocking, validate_tun_helper_args, wait_for_helper_shutdown, write_nonblocking,
-    DesktopTunGuard, DesktopTunHandle, DesktopTunOpen, OwnedTunFd, TUN_MTU_MAX, TUN_MTU_MIN,
+    format_bypass_csv, install_helper_signal_handlers, is_routable_bypass_v4, poll_fd,
+    run_helper_control_loop, set_cloexec, set_nonblocking, validate_tun_helper_args,
+    write_helper_reply, write_nonblocking, DesktopTunGuard, DesktopTunHandle, DesktopTunOpen,
+    OwnedTunFd, TUN_MTU_MAX, TUN_MTU_MIN,
 };
 #[cfg(target_os = "linux")]
-use std::net::IpAddr;
+use std::collections::HashSet;
+#[cfg(target_os = "linux")]
+use std::net::{IpAddr, Ipv4Addr};
 #[cfg(target_os = "linux")]
 use std::os::fd::AsRawFd;
 #[cfg(target_os = "linux")]
@@ -23,7 +26,7 @@ use std::path::Path;
 #[cfg(target_os = "linux")]
 use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(target_os = "linux")]
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 #[cfg(target_os = "linux")]
 use std::time::Duration;
 #[cfg(target_os = "linux")]
@@ -91,7 +94,9 @@ struct LinuxBypassRoute {
 #[cfg(target_os = "linux")]
 pub(super) struct LinuxRouteCleanupGuard {
     tun_ifname: String,
+    default_route: Option<LinuxDefaultRoute>,
     bypass_routes: Vec<LinuxBypassRoute>,
+    added_host_v4: HashSet<Ipv4Addr>,
     fakeip_route_added: bool,
     table_default_added: bool,
     suppress_rule_added: bool,
@@ -101,16 +106,65 @@ pub(super) struct LinuxRouteCleanupGuard {
 
 #[cfg(target_os = "linux")]
 impl LinuxRouteCleanupGuard {
-    fn new(tun_ifname: String) -> Self {
+    fn new(tun_ifname: String, default_route: Option<LinuxDefaultRoute>) -> Self {
         Self {
             tun_ifname,
+            default_route,
             bypass_routes: Vec::new(),
+            added_host_v4: HashSet::new(),
             fakeip_route_added: false,
             table_default_added: false,
             suppress_rule_added: false,
             fwmark_rule_added: false,
             cleaned: false,
         }
+    }
+
+    pub(super) fn add_bypass_ips(&mut self, ips: &[IpAddr]) -> Result<(), String> {
+        if self.cleaned {
+            return Err("Linux TUN 路由已清理，无法增量添加绕过路由".to_string());
+        }
+        let Some(def) = self.default_route.clone() else {
+            return Ok(());
+        };
+        for ip in ips {
+            let IpAddr::V4(v4) = *ip else {
+                continue;
+            };
+            if !is_routable_bypass_v4(v4) || self.added_host_v4.contains(&v4) {
+                continue;
+            }
+            let cidr = format!("{v4}/32");
+            let mut cmd = std::process::Command::new("ip");
+            cmd.args(["route", "replace", &cidr]);
+            if let Some(ref gw) = def.gateway {
+                cmd.args(["via", gw]);
+            }
+            cmd.args(["dev", &def.interface, "table", LINUX_TUN_TABLE]);
+            let output = cmd
+                .output()
+                .map_err(|e| format!("执行 ip route replace {cidr} 失败：{e}"))?;
+            if output.status.success() {
+                self.added_host_v4.insert(v4);
+                self.bypass_routes.push(LinuxBypassRoute {
+                    cidr,
+                    gateway: def.gateway.clone(),
+                    interface: def.interface.clone(),
+                });
+            } else {
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                let detail = stderr.trim();
+                return Err(if detail.is_empty() {
+                    format!(
+                        "添加 Linux 绕过路由 {cidr} 失败（退出码 {:?}）",
+                        output.status.code()
+                    )
+                } else {
+                    format!("添加 Linux 绕过路由 {cidr} 失败：{detail}")
+                });
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn cleanup(&mut self) {
@@ -278,32 +332,13 @@ fn setup_linux_tun_and_routes(
         .args(["-6", "addr", "replace", "fdfe:dcba:9876::1/126", "dev", &ifname])
         .status();
 
-    let mut cleanup = LinuxRouteCleanupGuard::new(ifname.clone());
+    let mut cleanup = LinuxRouteCleanupGuard::new(ifname.clone(), default_route);
 
     // 1. Bypass host routes FIRST directly inside table 100 (so processes like `naive`
     //    without SO_MARK=0x100 match specific /32 physical routes before `default dev naive0`).
-    if let Some(ref def) = default_route {
-        for ip in bypass_ips {
-            if let IpAddr::V4(v4) = *ip {
-                if !is_routable_bypass_v4(v4) {
-                    continue;
-                }
-                let cidr = format!("{v4}/32");
-                let mut cmd = std::process::Command::new("ip");
-                cmd.args(["route", "replace", &cidr]);
-                if let Some(ref gw) = def.gateway {
-                    cmd.args(["via", gw]);
-                }
-                cmd.args(["dev", &def.interface, "table", LINUX_TUN_TABLE]);
-                if cmd.status().map(|s| s.success()).unwrap_or(false) {
-                    cleanup.bypass_routes.push(LinuxBypassRoute {
-                        cidr,
-                        gateway: def.gateway.clone(),
-                        interface: def.interface.clone(),
-                    });
-                }
-            }
-        }
+    if let Err(e) = cleanup.add_bypass_ips(bypass_ips) {
+        unsafe { libc::close(raw_fd) };
+        return Err(e);
     }
 
     // 2. Policy routing table 100 + FakeIP route + LAN suppress rule + fwmark anti-loop rule.
@@ -518,8 +553,8 @@ fn spawn_linux_tun_threads(
             stop_flag: stop,
             reader_join: Some(reader_join),
             writer_join: Some(writer_join),
-            helper_ctrl,
-            direct_cleanup,
+            helper_ctrl: Mutex::new(helper_ctrl),
+            direct_cleanup: direct_cleanup.map(|g| Arc::new(Mutex::new(g))),
         },
         outbound_ifindex: 0,
         so_mark: LINUX_TUN_SO_MARK,
@@ -619,15 +654,10 @@ pub(super) fn run_tun_helper_cli(args: &[String]) -> i32 {
         return 1;
     }
 
-    wait_for_helper_shutdown(stream.as_raw_fd());
+    run_helper_control_loop(&mut stream, |ips| setup.cleanup.add_bypass_ips(ips));
 
     setup.cleanup.cleanup();
-    {
-        use std::io::Write;
-        let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
-        let _ = stream.write_all(b"OK");
-        let _ = stream.flush();
-    }
+    write_helper_reply(&mut stream, b"OK\n");
     0
 }
 

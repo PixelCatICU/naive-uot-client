@@ -34,6 +34,11 @@ pub trait PlatformBridge: Send + Sync + 'static {
     fn start_proxy(&self, ctrl: Arc<EngineController>) -> Result<(), String>;
     /// Called when user clicks the master OFF switch.
     fn stop_proxy(&self, ctrl: Arc<EngineController>);
+    /// Hot-swap upstream node without tearing down TUN/VPN interface or re-prompting elevation.
+    fn hot_swap_node(&self, ctrl: Arc<EngineController>) -> Result<(), String> {
+        self.stop_proxy(ctrl.clone());
+        self.start_proxy(ctrl)
+    }
     /// Optional Android QR scanner trigger.
     fn request_qr_scan(&self) -> Result<(), String> {
         Err("当前平台暂不支持相机扫码，请直接粘贴链接".to_string())

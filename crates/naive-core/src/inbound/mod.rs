@@ -120,12 +120,17 @@ impl DirectDnsCache {
     }
 }
 
+#[derive(Debug, Clone)]
+struct BackupUpstream {
+    socks: Option<String>,
+    addr: Option<SocketAddr>,
+    failover_enabled: bool,
+}
+
 pub struct UpstreamManager {
     pub primary_socks: String,
-    pub backup_socks: Option<String>,
     pub primary_addr: SocketAddr,
-    pub backup_addr: Option<SocketAddr>,
-    pub failover_enabled: bool,
+    backup: RwLock<BackupUpstream>,
     using_backup: AtomicBool,
     logs: LogStore,
 }
@@ -145,42 +150,66 @@ impl UpstreamManager {
             .and_then(|s| s.parse::<SocketAddr>().ok());
         Arc::new(Self {
             primary_socks,
-            backup_socks,
             primary_addr,
-            backup_addr,
-            failover_enabled,
+            backup: RwLock::new(BackupUpstream {
+                socks: backup_socks,
+                addr: backup_addr,
+                failover_enabled,
+            }),
             using_backup: AtomicBool::new(false),
             logs,
         })
     }
 
+    pub fn reconfigure_backup(&self, backup_socks: Option<String>, failover_enabled: bool) {
+        let addr = backup_socks
+            .as_deref()
+            .and_then(|s| s.parse::<SocketAddr>().ok());
+        let mut bak = self.backup.write().unwrap();
+        bak.socks = backup_socks;
+        bak.addr = addr;
+        bak.failover_enabled = failover_enabled;
+        self.using_backup.store(false, Ordering::Release);
+    }
+
     pub fn active_socks(&self) -> String {
-        if self.failover_enabled && self.using_backup.load(Ordering::Relaxed) {
-            if let Some(ref b) = self.backup_socks {
-                return b.clone();
+        if self.using_backup.load(Ordering::Acquire) {
+            let bak = self.backup.read().unwrap();
+            if bak.failover_enabled {
+                if let Some(ref b) = bak.socks {
+                    return b.clone();
+                }
             }
         }
         self.primary_socks.clone()
     }
 
     pub fn active_socks_addr(&self) -> SocketAddr {
-        if self.failover_enabled && self.using_backup.load(Ordering::Relaxed) {
-            if let Some(b) = self.backup_addr {
-                return b;
+        if self.using_backup.load(Ordering::Acquire) {
+            let bak = self.backup.read().unwrap();
+            if bak.failover_enabled {
+                if let Some(b) = bak.addr {
+                    return b;
+                }
             }
         }
         self.primary_addr
     }
 
     pub fn is_using_backup(&self) -> bool {
-        self.failover_enabled
-            && self.backup_socks.is_some()
-            && self.using_backup.load(Ordering::Relaxed)
+        if !self.using_backup.load(Ordering::Acquire) {
+            return false;
+        }
+        let bak = self.backup.read().unwrap();
+        bak.failover_enabled && bak.socks.is_some()
     }
 
     pub fn spawn_failover_loop(self: &Arc<Self>) -> Option<tokio::task::JoinHandle<()>> {
-        if !self.failover_enabled || self.backup_socks.is_none() {
-            return None;
+        {
+            let bak = self.backup.read().unwrap();
+            if !bak.failover_enabled || bak.socks.is_none() {
+                return None;
+            }
         }
         let mgr = self.clone();
         Some(tokio::spawn(async move {
@@ -194,10 +223,10 @@ impl UpstreamManager {
                     .is_ok();
                 if ok {
                     fails = 0;
-                    if mgr.using_backup.load(Ordering::Relaxed) {
+                    if mgr.using_backup.load(Ordering::Acquire) {
                         recovers += 1;
                         if recovers >= 2 {
-                            mgr.using_backup.store(false, Ordering::Relaxed);
+                            mgr.using_backup.store(false, Ordering::Release);
                             recovers = 0;
                             mgr.logs.push(
                                 LogCategory::Router,
@@ -207,10 +236,10 @@ impl UpstreamManager {
                     }
                 } else {
                     recovers = 0;
-                    if !mgr.using_backup.load(Ordering::Relaxed) {
+                    if !mgr.using_backup.load(Ordering::Acquire) {
                         fails += 1;
                         if fails >= 3 {
-                            mgr.using_backup.store(true, Ordering::Relaxed);
+                            mgr.using_backup.store(true, Ordering::Release);
                             fails = 0;
                             mgr.logs.push(
                                 LogCategory::Router,
@@ -326,10 +355,10 @@ where
                         cached
                     } else {
                         let mut resolved = Vec::new();
-                        if ctx.outbound_ifindex != 0 {
-                            // Anti-loop in macOS TUN mode: system DNS points to 172.19.0.2, so
-                            // resolve via SplitDnsService::resolve_direct_ip (bound to physical
-                            // outbound_ifindex via IP_BOUND_IF) instead of OS lookup_host / mDNSResponder!
+                        if ctx.outbound_ifindex != 0 || ctx.so_mark != 0 {
+                            // Anti-loop in macOS/Linux TUN mode: system DNS may point to 172.19.0.2
+                            // or lack SO_MARK, so resolve via SplitDnsService::resolve_direct_ip
+                            // (bound to outbound_ifindex / so_mark) instead of OS lookup_host!
                             if let Some(ip) = ctx.dns.resolve_direct_ip(dom, false).await {
                                 if !ctx.dns.is_fakeip_range(ip) {
                                     resolved.push(ip);
@@ -1152,5 +1181,53 @@ mod tests {
             ctx.direct_dns_cache.get("direct-antiloop.test.invalid"),
             Some(vec![IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)])
         );
+    }
+
+    #[tokio::test]
+    async fn upstream_manager_reconfigure_backup_updates_target_and_resets_state() {
+        let logs = LogStore::new(16);
+        let mgr = UpstreamManager::new("127.0.0.1:10808".to_string(), None, false, logs);
+        assert_eq!(mgr.active_socks(), "127.0.0.1:10808");
+        assert_eq!(
+            mgr.active_socks_addr(),
+            "127.0.0.1:10808".parse::<SocketAddr>().unwrap()
+        );
+        assert!(!mgr.is_using_backup());
+        assert!(mgr.spawn_failover_loop().is_none());
+
+        // Enable backup live
+        mgr.reconfigure_backup(Some("127.0.0.1:10809".to_string()), true);
+        assert!(!mgr.is_using_backup());
+        let loop_handle = mgr.spawn_failover_loop().expect("failover loop enabled");
+        loop_handle.abort();
+
+        // Simulate active failover to backup
+        mgr.using_backup.store(true, Ordering::Release);
+        assert!(mgr.is_using_backup());
+        assert_eq!(mgr.active_socks(), "127.0.0.1:10809");
+        assert_eq!(
+            mgr.active_socks_addr(),
+            "127.0.0.1:10809".parse::<SocketAddr>().unwrap()
+        );
+
+        // Reconfigure to a new backup port: must reset using_backup to false immediately
+        mgr.reconfigure_backup(Some("127.0.0.1:10810".to_string()), true);
+        assert!(!mgr.is_using_backup());
+        assert_eq!(mgr.active_socks(), "127.0.0.1:10808");
+
+        // Next failover uses the newly configured backup address
+        mgr.using_backup.store(true, Ordering::Release);
+        assert!(mgr.is_using_backup());
+        assert_eq!(mgr.active_socks(), "127.0.0.1:10810");
+        assert_eq!(
+            mgr.active_socks_addr(),
+            "127.0.0.1:10810".parse::<SocketAddr>().unwrap()
+        );
+
+        // Disable backup live: resets using_backup and suppresses failover loop
+        mgr.reconfigure_backup(None, false);
+        assert!(!mgr.is_using_backup());
+        assert_eq!(mgr.active_socks(), "127.0.0.1:10808");
+        assert!(mgr.spawn_failover_loop().is_none());
     }
 }

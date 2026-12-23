@@ -9,11 +9,13 @@ use super::{
     TUN_MTU_MIN,
 };
 #[cfg(target_os = "windows")]
-use std::net::IpAddr;
+use std::collections::HashSet;
+#[cfg(target_os = "windows")]
+use std::net::{IpAddr, Ipv4Addr};
 #[cfg(target_os = "windows")]
 use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(target_os = "windows")]
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 #[cfg(target_os = "windows")]
 use tokio::sync::mpsc;
 
@@ -317,19 +319,13 @@ impl WintunRuntime {
     fn open() -> Result<Self, String> {
         let exe_dll = std::env::current_exe()
             .ok()
-            .and_then(|p| p.parent().map(|d| d.join("wintun.dll")));
-
-        let mut lib: *mut std::ffi::c_void = std::ptr::null_mut();
-        if let Some(ref p) = exe_dll {
-            if let Some(s) = p.to_str() {
-                let w = encode_wide_null(s);
-                lib = unsafe { LoadLibraryW(w.as_ptr()) };
-            }
-        }
-        if lib.is_null() {
-            let w = encode_wide_null("wintun.dll");
-            lib = unsafe { LoadLibraryW(w.as_ptr()) };
-        }
+            .and_then(|p| p.parent().map(|d| d.join("wintun.dll")))
+            .ok_or_else(|| "无法定位当前可执行文件目录以加载 wintun.dll".to_string())?;
+        let dll_str = exe_dll
+            .to_str()
+            .ok_or_else(|| "wintun.dll 路径包含非法 UTF-8 字符".to_string())?;
+        let w = encode_wide_null(dll_str);
+        let lib = unsafe { LoadLibraryW(w.as_ptr()) };
         if lib.is_null() {
             return Err(
                 "未找到 wintun.dll（请确保 wintun.dll 位于 naive-uot-client.exe 同目录）"
@@ -412,17 +408,98 @@ struct WindowsAddedRoute {
 
 #[cfg(target_os = "windows")]
 pub(super) struct WindowsRouteCleanupGuard {
+    default_route: WindowsDefaultRoute,
     added_routes: Vec<WindowsAddedRoute>,
+    added_host_v4: HashSet<Ipv4Addr>,
     cleaned: bool,
 }
 
 #[cfg(target_os = "windows")]
 impl WindowsRouteCleanupGuard {
-    fn new() -> Self {
+    fn new(default_route: WindowsDefaultRoute) -> Self {
         Self {
+            default_route,
             added_routes: Vec::new(),
+            added_host_v4: HashSet::new(),
             cleaned: false,
         }
+    }
+
+    pub(super) fn add_bypass_ips(&mut self, ips: &[IpAddr]) -> Result<(), String> {
+        use std::os::windows::process::CommandExt;
+
+        if self.cleaned {
+            return Err("Windows TUN 路由已清理，无法增量添加绕过路由".to_string());
+        }
+        for ip in ips {
+            let IpAddr::V4(v4) = *ip else {
+                continue;
+            };
+            if !is_routable_bypass_v4(v4) || self.added_host_v4.contains(&v4) {
+                continue;
+            }
+            let ip_str = v4.to_string();
+            let mut cmd = std::process::Command::new("route");
+            cmd.creation_flags(CREATE_NO_WINDOW);
+            cmd.args([
+                "add",
+                &ip_str,
+                "mask",
+                "255.255.255.255",
+                &self.default_route.gateway,
+                "metric",
+                "1",
+            ]);
+            if self.default_route.ifindex != 0 {
+                cmd.args(["IF", &self.default_route.ifindex.to_string()]);
+            }
+            let output = cmd
+                .output()
+                .map_err(|e| format!("执行 route add {ip_str} 失败：{e}"))?;
+            if output.status.success() {
+                self.added_host_v4.insert(v4);
+                self.added_routes.push(WindowsAddedRoute {
+                    dest: ip_str,
+                    mask: "255.255.255.255".to_string(),
+                    gateway: self.default_route.gateway.clone(),
+                });
+            } else {
+                let mut change_cmd = std::process::Command::new("route");
+                change_cmd.creation_flags(CREATE_NO_WINDOW);
+                change_cmd.args([
+                    "change",
+                    &ip_str,
+                    "mask",
+                    "255.255.255.255",
+                    &self.default_route.gateway,
+                    "metric",
+                    "1",
+                ]);
+                if self.default_route.ifindex != 0 {
+                    change_cmd.args(["IF", &self.default_route.ifindex.to_string()]);
+                }
+                let change_out = change_cmd
+                    .output()
+                    .map_err(|e| format!("执行 route change {ip_str} 失败：{e}"))?;
+                if change_out.status.success() {
+                    self.added_host_v4.insert(v4);
+                } else {
+                    let stderr = String::from_utf8_lossy(&change_out.stderr);
+                    let stdout = String::from_utf8_lossy(&change_out.stdout);
+                    let detail = if !stderr.trim().is_empty() {
+                        stderr.trim()
+                    } else {
+                        stdout.trim()
+                    };
+                    return Err(if detail.is_empty() {
+                        format!("添加 Windows 绕过路由 {ip_str} 失败")
+                    } else {
+                        format!("添加 Windows 绕过路由 {ip_str} 失败：{detail}")
+                    });
+                }
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn cleanup(&mut self) {
@@ -589,40 +666,10 @@ pub(super) fn open_desktop_tun(
         .status();
 
     let tun_ifindex = detect_windows_wintun_ifindex();
-    let mut cleanup = WindowsRouteCleanupGuard::new();
+    let mut cleanup = WindowsRouteCleanupGuard::new(default_route.clone());
 
     // 5a. Host bypass routes FIRST (strict anti-loop ordering).
-    let mut seen_v4 = Vec::new();
-    for ip in bypass_ips {
-        if let IpAddr::V4(v4) = *ip {
-            if !is_routable_bypass_v4(v4) || seen_v4.contains(&v4) {
-                continue;
-            }
-            seen_v4.push(v4);
-            let ip_str = v4.to_string();
-            let mut cmd = std::process::Command::new("route");
-            cmd.creation_flags(CREATE_NO_WINDOW);
-            cmd.args([
-                "add",
-                &ip_str,
-                "mask",
-                "255.255.255.255",
-                &default_route.gateway,
-                "metric",
-                "1",
-            ]);
-            if default_route.ifindex != 0 {
-                cmd.args(["IF", &default_route.ifindex.to_string()]);
-            }
-            if cmd.status().map(|s| s.success()).unwrap_or(false) {
-                cleanup.added_routes.push(WindowsAddedRoute {
-                    dest: ip_str,
-                    mask: "255.255.255.255".to_string(),
-                    gateway: default_route.gateway.clone(),
-                });
-            }
-        }
-    }
+    cleanup.add_bypass_ips(bypass_ips)?;
 
     // 5b. Split-default IPv4 routes + FakeIP route via 172.19.0.2 metric 5.
     for (dest, mask, required) in [
@@ -723,7 +770,7 @@ pub(super) fn open_desktop_tun(
             stop_flag: stop,
             reader_join: Some(reader_join),
             writer_join: Some(writer_join),
-            direct_cleanup: Some(cleanup),
+            direct_cleanup: Some(Arc::new(Mutex::new(cleanup))),
         },
         outbound_ifindex: default_route.ifindex,
         so_mark: 0,

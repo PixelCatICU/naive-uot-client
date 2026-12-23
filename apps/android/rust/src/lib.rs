@@ -246,6 +246,25 @@ impl PlatformBridge for AndroidBridge {
         let _ = self.call_activity_void("requestStopVpn");
     }
 
+    fn hot_swap_node(&self, ctrl: Arc<EngineController>) -> Result<(), String> {
+        let res = {
+            let _guard = lifecycle_lock().lock().unwrap_or_else(|e| e.into_inner());
+            if !ctrl.is_running_sync() {
+                return Ok(());
+            }
+            let res = block_on_rt(ctrl.hot_swap_upstream());
+            if res.is_err() {
+                stop_tun_engine_locked();
+            }
+            res
+        };
+        if let Err(e) = res {
+            let _ = self.call_activity_void("requestStopVpn");
+            return Err(e);
+        }
+        Ok(())
+    }
+
     fn request_qr_scan(&self) -> Result<(), String> {
         self.call_activity_void("launchQrScanner")
     }

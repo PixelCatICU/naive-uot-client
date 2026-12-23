@@ -67,6 +67,16 @@ impl EngineController {
             nodes_to_collect.push(backup.clone());
         }
 
+        let active_dns = {
+            let guard = self.session.lock().unwrap();
+            guard.as_ref().map(|s| {
+                (
+                    s.ctx.dns.clone(),
+                    s.outbound_ifindex != 0 || s.so_mark != 0,
+                )
+            })
+        };
+
         for node in &nodes_to_collect {
             if let Some(ip) = parse_ip_literal(&node.host_resolver_ip) {
                 push_if_valid(ip, &mut out);
@@ -77,20 +87,49 @@ impl EngineController {
             }
             if let Some(ip) = parse_ip_literal(server) {
                 push_if_valid(ip, &mut out);
-            } else if let Ok(Ok(addrs)) = tokio::time::timeout(
-                Duration::from_secs(3),
-                tokio::net::lookup_host((server, node.port)),
-            )
-            .await
-            {
-                let mut host_ips = Vec::new();
-                for sa in addrs {
-                    let ip = sa.ip();
+            } else if let Some((ref dns, true)) = active_dns {
+                // Active TUN with outbound binding (macOS IP_BOUND_IF / Linux SO_MARK):
+                // resolve via bound CN UDP DNS so system FakeIP DNS never poisons or deadlocks.
+                if let Ok(Some(ip)) =
+                    tokio::time::timeout(Duration::from_secs(3), resolve_direct_ip_any(dns, server))
+                        .await
+                {
                     if !fakeip.is_fake_ip(ip) && !is_rfc2544_benchmark(ip) {
-                        if !host_ips.contains(&ip) {
-                            host_ips.push(ip);
-                        }
                         push_if_valid(ip, &mut out);
+                        self.cache_pre_resolved_host(server, vec![ip]);
+                    }
+                }
+            } else {
+                let mut host_ips = Vec::new();
+                if let Ok(Ok(addrs)) = tokio::time::timeout(
+                    Duration::from_secs(3),
+                    tokio::net::lookup_host((server, node.port)),
+                )
+                .await
+                {
+                    for sa in addrs {
+                        let ip = sa.ip();
+                        if !fakeip.is_fake_ip(ip) && !is_rfc2544_benchmark(ip) {
+                            if !host_ips.contains(&ip) {
+                                host_ips.push(ip);
+                            }
+                            push_if_valid(ip, &mut out);
+                        }
+                    }
+                }
+                if host_ips.is_empty() {
+                    if let Some((ref dns, false)) = active_dns {
+                        if let Ok(Some(ip)) = tokio::time::timeout(
+                            Duration::from_secs(3),
+                            resolve_direct_ip_any(dns, server),
+                        )
+                        .await
+                        {
+                            if !fakeip.is_fake_ip(ip) && !is_rfc2544_benchmark(ip) {
+                                host_ips.push(ip);
+                                push_if_valid(ip, &mut out);
+                            }
+                        }
                     }
                 }
                 self.cache_pre_resolved_host(server, host_ips);
@@ -132,7 +171,7 @@ impl EngineController {
             cached
         } else if let Some(dns) = bootstrap_dns {
             let mut ips = Vec::new();
-            if let Some(ip) = dns.resolve_direct_ip(server, false).await {
+            if let Some(ip) = resolve_direct_ip_any(dns, server).await {
                 ips.push(ip);
             }
             ips
@@ -142,7 +181,10 @@ impl EngineController {
         )
         .await
         {
-            addrs.map(|sa| sa.ip()).collect()
+            addrs
+                .map(|sa| sa.ip())
+                .filter(|ip| !is_rfc2544_benchmark(*ip))
+                .collect()
         } else {
             Vec::new()
         };
@@ -162,6 +204,14 @@ impl EngineController {
         }
         preferred_v4.or(first_ip)
     }
+}
+
+/// Prefer IPv4 (`A`) via bound CN DNS, falling back to IPv6 (`AAAA`) for IPv6-only node domains.
+async fn resolve_direct_ip_any(dns: &SplitDnsService, host: &str) -> Option<IpAddr> {
+    if let Some(ip) = dns.resolve_direct_ip(host, false).await {
+        return Some(ip);
+    }
+    dns.resolve_direct_ip(host, true).await
 }
 
 fn parse_ip_literal(raw: &str) -> Option<IpAddr> {
@@ -257,6 +307,202 @@ mod tests {
             ]
         );
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn test_collect_tun_bypass_ips_uses_bound_dns_when_tun_active() {
+        use crate::dns::wire::{build_ip_response, parse_question};
+        use std::os::unix::fs::PermissionsExt;
+        use tokio::net::UdpSocket;
+
+        let mock_dns = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let mock_dns_addr = mock_dns.local_addr().unwrap();
+        let expected_ip: IpAddr = "203.0.113.88".parse().unwrap();
+        let dns_task = tokio::spawn(async move {
+            let mut buf = [0u8; 512];
+            if let Ok((n, peer)) = mock_dns.recv_from(&mut buf).await {
+                if let Some(q) = parse_question(&buf[..n]) {
+                    let resp = build_ip_response(&buf[..n], &q, expected_ip, 60);
+                    let _ = mock_dns.send_to(&resp, peer).await;
+                }
+            }
+        });
+
+        let dir = std::env::temp_dir().join(format!(
+            "naive_ctrl_bypass_tun_{}_{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let ctrl = EngineController::new(dir.clone());
+        let script = dir.join("fake_naive_bypass.sh");
+        std::fs::write(&script, "#!/bin/sh\nsleep 30\n").unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let mixed_port = super::super::probe::allocate_ephemeral_port().unwrap();
+        let primary_socks_port = super::super::probe::allocate_ephemeral_port().unwrap();
+
+        ctrl.update_config(|c| {
+            c.naive_bin_path = script.to_string_lossy().into_owned();
+            c.mixed_port = mixed_port;
+            c.primary_socks_port = primary_socks_port;
+            c.dns.cn_servers = vec![mock_dns_addr.to_string()];
+            c.nodes = vec![NodeConfig {
+                id: "n1".into(),
+                remark: "Start".into(),
+                protocol: "https".into(),
+                server: "203.0.113.10".into(),
+                port: 443,
+                username: String::new(),
+                password: String::new(),
+                padding: true,
+                uot_version: 2,
+                insecure_concurrency: 1,
+                extra_headers: String::new(),
+                host_resolver_ip: String::new(),
+                no_post_quantum: false,
+            }];
+            c.active_node_id = "n1".into();
+        })
+        .unwrap();
+
+        // Start session with outbound_ifindex = 1 (lo0 on macOS) so bound UDP reaches 127.0.0.1 mock DNS
+        ctrl.start_with_tun_opts(None, 1, 0).await.unwrap();
+
+        // Switch active node to a domain name that does not exist in OS DNS
+        ctrl.update_config(|c| {
+            c.nodes.push(NodeConfig {
+                id: "n2".into(),
+                remark: "DomainNode".into(),
+                protocol: "https".into(),
+                server: "hotswap-domain.test.invalid".into(),
+                port: 443,
+                username: String::new(),
+                password: String::new(),
+                padding: true,
+                uot_version: 2,
+                insecure_concurrency: 1,
+                extra_headers: String::new(),
+                host_resolver_ip: String::new(),
+                no_post_quantum: false,
+            });
+            c.active_node_id = "n2".into();
+        })
+        .unwrap();
+
+        let ips = ctrl.collect_tun_bypass_ips().await;
+        assert!(ips.contains(&expected_ip), "expected {expected_ip} in {ips:?}");
+        assert_eq!(
+            ctrl.get_pre_resolved_host("hotswap-domain.test.invalid"),
+            Some(vec![expected_ip])
+        );
+
+        ctrl.stop().await;
+        dns_task.await.unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn test_collect_tun_bypass_ips_falls_back_to_ipv6_only_domain_in_tun_mode() {
+        use crate::dns::wire::{build_empty_noerror, build_ip_response, parse_question, QTYPE_AAAA};
+        use std::os::unix::fs::PermissionsExt;
+        use tokio::net::UdpSocket;
+
+        let mock_dns = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let mock_dns_addr = mock_dns.local_addr().unwrap();
+        let expected_v6: IpAddr = "2606:4700:4700::1111".parse().unwrap();
+        let dns_task = tokio::spawn(async move {
+            let mut buf = [0u8; 512];
+            for _ in 0..2 {
+                if let Ok((n, peer)) = mock_dns.recv_from(&mut buf).await {
+                    if let Some(q) = parse_question(&buf[..n]) {
+                        let resp = if q.qtype == QTYPE_AAAA {
+                            build_ip_response(&buf[..n], &q, expected_v6, 60)
+                        } else {
+                            build_empty_noerror(&buf[..n], &q)
+                        };
+                        let _ = mock_dns.send_to(&resp, peer).await;
+                    }
+                }
+            }
+        });
+
+        let dir = std::env::temp_dir().join(format!(
+            "naive_ctrl_bypass_v6_{}_{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let ctrl = EngineController::new(dir.clone());
+        let script = dir.join("fake_naive_v6.sh");
+        std::fs::write(&script, "#!/bin/sh\nsleep 30\n").unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let mixed_port = super::super::probe::allocate_ephemeral_port().unwrap();
+        let primary_socks_port = super::super::probe::allocate_ephemeral_port().unwrap();
+
+        ctrl.update_config(|c| {
+            c.naive_bin_path = script.to_string_lossy().into_owned();
+            c.mixed_port = mixed_port;
+            c.primary_socks_port = primary_socks_port;
+            c.dns.cn_servers = vec![mock_dns_addr.to_string()];
+            c.nodes = vec![NodeConfig {
+                id: "n1".into(),
+                remark: "Start".into(),
+                protocol: "https".into(),
+                server: "203.0.113.10".into(),
+                port: 443,
+                username: String::new(),
+                password: String::new(),
+                padding: true,
+                uot_version: 2,
+                insecure_concurrency: 1,
+                extra_headers: String::new(),
+                host_resolver_ip: String::new(),
+                no_post_quantum: false,
+            }];
+            c.active_node_id = "n1".into();
+        })
+        .unwrap();
+
+        ctrl.start_with_tun_opts(None, 1, 0).await.unwrap();
+
+        ctrl.update_config(|c| {
+            c.nodes.push(NodeConfig {
+                id: "n2".into(),
+                remark: "IPv6Only".into(),
+                protocol: "https".into(),
+                server: "v6only-node.test.invalid".into(),
+                port: 443,
+                username: String::new(),
+                password: String::new(),
+                padding: true,
+                uot_version: 2,
+                insecure_concurrency: 1,
+                extra_headers: String::new(),
+                host_resolver_ip: String::new(),
+                no_post_quantum: false,
+            });
+            c.active_node_id = "n2".into();
+        })
+        .unwrap();
+
+        let ips = ctrl.collect_tun_bypass_ips().await;
+        assert!(ips.contains(&expected_v6), "expected {expected_v6} in {ips:?}");
+        assert_eq!(
+            ctrl.get_pre_resolved_host("v6only-node.test.invalid"),
+            Some(vec![expected_v6])
+        );
+
+        ctrl.stop().await;
+        dns_task.await.unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
