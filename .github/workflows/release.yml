@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Release version tag (e.g. v1.1.1)'
+        description: 'Release version tag (e.g. v1.1.2)'
         required: false
-        default: 'v1.1.1'
+        default: 'v1.1.2'
 
 permissions:
   contents: write
@@ -55,7 +55,8 @@ jobs:
           VER="${{ github.event.inputs.version || github.ref_name }}"
           CLEAN_VER="${VER#v}"
           NAIVE_VER="$(tr -d '[:space:]' < NAIVE_VERSION)"
-          APP_DIR="stage/NaiveProxy-UoT.app/Contents"
+          APP_NAME="NaiveProxy UoT.app"
+          APP_DIR="stage/${APP_NAME}/Contents"
           mkdir -p "${APP_DIR}/MacOS" "${APP_DIR}/Resources" dist
 
           cp "target/${{ matrix.target }}/release/naive-uot-client" "${APP_DIR}/MacOS/"
@@ -85,12 +86,12 @@ jobs:
           </dict></plist>
           PLIST
 
-          codesign --force --deep --sign - stage/NaiveProxy-UoT.app || true
-          tar -czf "dist/naive-uot-client-${VER}-macos-${{ matrix.arch }}.tar.gz" -C stage NaiveProxy-UoT.app
+          codesign --force --deep --sign - "stage/${APP_NAME}" || true
+          tar -czf "dist/naive-uot-client-${VER}-macos-${{ matrix.arch }}.tar.gz" -C stage "${APP_NAME}"
 
           rm -rf dmg_stage
           mkdir -p dmg_stage
-          cp -R stage/NaiveProxy-UoT.app dmg_stage/NaiveProxy-UoT.app
+          cp -R "stage/${APP_NAME}" "dmg_stage/${APP_NAME}"
           ln -s /Applications dmg_stage/Applications
           hdiutil create -volname "NaiveProxy UoT" -srcfolder dmg_stage -ov -format UDZO \
             "dist/naive-uot-client-${VER}-macos-${{ matrix.arch }}.dmg"
