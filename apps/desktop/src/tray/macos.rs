@@ -674,9 +674,9 @@ impl MacStatusBar {
                 msg1_ptr_void(self.button, sel_registerName(c"setImage:".as_ptr()), img);
             }
             let tip_str = if running {
-                "NaiveProxy UoT Client - 运行中"
+                "Naive UoT - 运行中"
             } else {
-                "NaiveProxy UoT Client - 已停止"
+                "Naive UoT - 已停止"
             };
             let tip = new_ns_string(tip_str);
             if !tip.is_null() {

@@ -190,7 +190,7 @@ pub fn select_app_release_asset(assets: &[serde_json::Value], platform_tag: &str
 }
 
 /// Select the self-update archive `(asset_name, download_url)` for a desktop `platform_tag`:
-/// - `macos-arm64` / `macos-x64` -> `.tar.gz` (contains `NaiveProxy UoT.app/`)
+/// - `macos-arm64` / `macos-x64` -> `.tar.gz` (contains `Naive UoT.app/`)
 /// - `linux-x64` / `linux-arm64` -> `.tar.gz`
 /// - `windows-x64` / `windows-arm64` -> `.zip`
 pub fn select_desktop_self_update_asset(

@@ -55,7 +55,7 @@ class NaiveVpnService : VpnService() {
                 stopRequested.set(false)
                 isServiceActive = true
                 ensureNotificationChannel()
-                startForegroundCompat(buildNotification("NaiveProxy + UoT 正在启动..."))
+                startForegroundCompat(buildNotification("Naive UoT 正在启动..."))
                 vpnExecutor.execute { startVpnInternal(gen, startId) }
                 return START_STICKY
             }
@@ -112,7 +112,7 @@ class NaiveVpnService : VpnService() {
         val perAppObj = cfgObj.optJSONObject("per_app")
 
         val builder = Builder()
-            .setSession("NaiveProxy UoT")
+            .setSession("Naive UoT")
             .setMtu(mtu)
             .addAddress("172.19.0.1", 30)
             .addRoute("0.0.0.0", 0)
@@ -155,7 +155,7 @@ class NaiveVpnService : VpnService() {
             val statusText = if (activeNode.isNotEmpty()) {
                 "运行中 · $activeNode"
             } else {
-                "NaiveProxy + UoT 正在运行"
+                "Naive UoT 正在运行"
             }
             updateNotification(statusText)
             NaiveTileService.requestTileRefresh(this)
@@ -250,7 +250,7 @@ class NaiveVpnService : VpnService() {
         val nm = getSystemService(NotificationManager::class.java) ?: return
         val ch = NotificationChannel(
             CHANNEL_ID,
-            "NaiveProxy UoT VPN",
+            "Naive UoT VPN",
             NotificationManager.IMPORTANCE_LOW
         ).apply {
             setShowBadge(false)
@@ -275,7 +275,7 @@ class NaiveVpnService : VpnService() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
         return Notification.Builder(this, CHANNEL_ID)
-            .setContentTitle("NaiveProxy UoT")
+            .setContentTitle("Naive UoT")
             .setContentText(text)
             .setSmallIcon(R.drawable.ic_qs_tile)
             .setContentIntent(openIntent)

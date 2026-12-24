@@ -55,7 +55,7 @@ jobs:
           VER="${{ github.event.inputs.version || github.ref_name }}"
           CLEAN_VER="${VER#v}"
           NAIVE_VER="$(tr -d '[:space:]' < NAIVE_VERSION)"
-          APP_NAME="NaiveProxy UoT.app"
+          APP_NAME="Naive UoT.app"
           APP_DIR="stage/${APP_NAME}/Contents"
           mkdir -p "${APP_DIR}/MacOS" "${APP_DIR}/Resources" dist
 
@@ -73,8 +73,8 @@ jobs:
           <?xml version="1.0" encoding="UTF-8"?>
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
           <plist version="1.0"><dict>
-            <key>CFBundleName</key><string>NaiveProxy UoT</string>
-            <key>CFBundleDisplayName</key><string>NaiveProxy UoT</string>
+            <key>CFBundleName</key><string>Naive UoT</string>
+            <key>CFBundleDisplayName</key><string>Naive UoT</string>
             <key>CFBundleIconFile</key><string>AppIcon</string>
             <key>CFBundleIdentifier</key><string>icu.pixelcat.naiveuot</string>
             <key>CFBundleVersion</key><string>${CLEAN_VER}</string>
@@ -93,7 +93,7 @@ jobs:
           mkdir -p dmg_stage
           cp -R "stage/${APP_NAME}" "dmg_stage/${APP_NAME}"
           ln -s /Applications dmg_stage/Applications
-          hdiutil create -volname "NaiveProxy UoT" -srcfolder dmg_stage -ov -format UDZO \
+          hdiutil create -volname "Naive UoT" -srcfolder dmg_stage -ov -format UDZO \
             "dist/naive-uot-client-${VER}-macos-${{ matrix.arch }}.dmg"
       - uses: actions/upload-artifact@v4
         with:
@@ -171,8 +171,8 @@ jobs:
           cat > stage/naive-uot-client.desktop <<'DESKTOP'
           [Desktop Entry]
           Type=Application
-          Name=NaiveProxy UoT
-          GenericName=NaiveProxy UoT Client
+          Name=Naive UoT
+          GenericName=Naive UoT Client
           Comment=Cross-platform NaiveProxy + SagerNet UoT proxy client
           Exec=naive-uot-client
           Icon=naive-uot-client

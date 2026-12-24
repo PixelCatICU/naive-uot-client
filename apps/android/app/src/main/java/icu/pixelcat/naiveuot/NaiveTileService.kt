@@ -72,7 +72,7 @@ class NaiveTileService : TileService() {
         val tile = qsTile ?: return
         val active = NaiveVpnService.isRunning
         tile.state = if (active) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
-        tile.label = "NaiveProxy"
+        tile.label = "Naive UoT"
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             tile.subtitle = if (active) "运行中" else "已停止"
         }

@@ -25,7 +25,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 /// Detect the enclosing macOS `.app` bundle directory from an executable path like
-/// `/Applications/NaiveProxy UoT.app/Contents/MacOS/naive-uot-client`.
+/// `/Applications/Naive UoT.app/Contents/MacOS/naive-uot-client`.
 pub fn detect_macos_app_bundle(exe: &Path) -> Option<PathBuf> {
     let macos_dir = exe.parent()?;
     if macos_dir.file_name() != Some(OsStr::new("MacOS")) {
@@ -258,13 +258,14 @@ pub async fn download_and_stage_desktop_app_update(
     #[cfg(target_os = "macos")]
     let (source_path, sibling_naive_src, sibling_naive_dst, sibling_wintun_src, sibling_wintun_dst) = {
         use std::os::unix::fs::PermissionsExt;
-        let app_dir = extract_dir.join("NaiveProxy UoT.app");
+        let app_dir = extract_dir.join("Naive UoT.app");
         let app_dir = if app_dir.is_dir() {
             app_dir
         } else {
-            find_dir_recursive(&extract_dir, "NaiveProxy UoT.app")
+            find_dir_recursive(&extract_dir, "Naive UoT.app")
+                .or_else(|| find_dir_recursive(&extract_dir, "NaiveProxy UoT.app"))
                 .or_else(|| find_dir_recursive(&extract_dir, "NaiveProxy-UoT.app"))
-                .ok_or_else(|| "更新包内未找到 NaiveProxy UoT.app".to_string())?
+                .ok_or_else(|| "更新包内未找到 Naive UoT.app".to_string())?
         };
         let main_bin = app_dir.join("Contents/MacOS/naive-uot-client");
         let main_meta = fs::metadata(&main_bin)
@@ -691,9 +692,9 @@ mod tests {
     fn detect_macos_app_bundle_paths() {
         assert_eq!(
             detect_macos_app_bundle(Path::new(
-                "/Applications/NaiveProxy UoT.app/Contents/MacOS/naive-uot-client"
+                "/Applications/Naive UoT.app/Contents/MacOS/naive-uot-client"
             )),
-            Some(PathBuf::from("/Applications/NaiveProxy UoT.app"))
+            Some(PathBuf::from("/Applications/Naive UoT.app"))
         );
         assert_eq!(
             detect_macos_app_bundle(Path::new(
@@ -759,7 +760,7 @@ mod tests {
 
         let dir = make_temp_dir("naive_upd_targz");
         let stage = dir.join("pack");
-        let app_macos = stage.join("NaiveProxy UoT.app/Contents/MacOS");
+        let app_macos = stage.join("Naive UoT.app/Contents/MacOS");
         fs::create_dir_all(&app_macos).unwrap();
         fs::write(app_macos.join("naive-uot-client"), b"fake-app-binary-v1.0.9").unwrap();
         fs::write(app_macos.join("naive"), b"fake-naive-binary").unwrap();
@@ -771,7 +772,7 @@ mod tests {
             .arg(&archive_path)
             .arg("-C")
             .arg(&stage)
-            .arg("NaiveProxy UoT.app")
+            .arg("Naive UoT.app")
             .status()
             .unwrap();
         assert!(status.success());
@@ -785,12 +786,11 @@ mod tests {
         extract_archive(&archive_path, &extract_dir, ArchiveFormat::TarGz).unwrap();
 
         assert_eq!(
-            fs::read(extract_dir.join("NaiveProxy UoT.app/Contents/MacOS/naive-uot-client"))
-                .unwrap(),
+            fs::read(extract_dir.join("Naive UoT.app/Contents/MacOS/naive-uot-client")).unwrap(),
             b"fake-app-binary-v1.0.9"
         );
         assert_eq!(
-            fs::read(extract_dir.join("NaiveProxy UoT.app/Contents/MacOS/naive")).unwrap(),
+            fs::read(extract_dir.join("Naive UoT.app/Contents/MacOS/naive")).unwrap(),
             b"fake-naive-binary"
         );
 
@@ -804,9 +804,9 @@ mod tests {
 
         // 1. macOS swap script dry-run (with spaces & single quotes in path to prove zero injection)
         let install_root = dir.join("My 'Apps' Dir");
-        let dst_app = install_root.join("NaiveProxy UoT.app");
+        let dst_app = install_root.join("Naive UoT.app");
         let tmp_dir = dir.join("tmp_app_upd_test");
-        let src_app = tmp_dir.join("extracted/NaiveProxy UoT.app");
+        let src_app = tmp_dir.join("extracted/Naive UoT.app");
         fs::create_dir_all(dst_app.join("Contents/MacOS")).unwrap();
         fs::create_dir_all(src_app.join("Contents/MacOS")).unwrap();
         fs::write(dst_app.join("Contents/MacOS/naive-uot-client"), b"old-v1.0.8").unwrap();

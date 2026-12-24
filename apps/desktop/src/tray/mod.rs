@@ -193,7 +193,7 @@ impl TrayHandles {
         #[cfg(not(target_os = "macos"))]
         if show_speed_changed && running && !show_tray_speed {
             self.backend
-                .set_tooltip_if_changed("NaiveProxy UoT Client - 运行中");
+                .set_tooltip_if_changed("Naive UoT - 运行中");
         }
 
         if running {
@@ -270,11 +270,11 @@ pub fn create_system_tray(
     #[cfg(target_os = "macos")]
     let status_bar = {
         let ns_menu = menu.ns_menu();
-        macos::MacStatusBar::new(ns_menu, "NaiveProxy UoT Client - 已停止")?
+        macos::MacStatusBar::new(ns_menu, "Naive UoT - 已停止")?
     };
 
     #[cfg(not(target_os = "macos"))]
-    let backend = cross_platform::CrossPlatformTray::new(menu, "NaiveProxy UoT Client - 已停止")?;
+    let backend = cross_platform::CrossPlatformTray::new(menu, "Naive UoT - 已停止")?;
 
     Ok(TrayHandles {
         #[cfg(target_os = "macos")]

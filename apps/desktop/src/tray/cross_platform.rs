@@ -52,16 +52,16 @@ impl CrossPlatformTray {
         let _ = self.tray.set_icon(Some(icon));
         if !running || !show_tray_speed {
             let tooltip = if running {
-                "NaiveProxy UoT Client - 运行中"
+                "Naive UoT - 运行中"
             } else {
-                "NaiveProxy UoT Client - 已停止"
+                "Naive UoT - 已停止"
             };
             self.set_tooltip_if_changed(tooltip);
         }
     }
 
     pub(super) fn set_speed_tooltip(&self, up_line: &str, down_line: &str) {
-        let tooltip = format!("NaiveProxy UoT Client - 运行中 ({up_line}  {down_line})");
+        let tooltip = format!("Naive UoT - 运行中 ({up_line}  {down_line})");
         self.set_tooltip_if_changed(&tooltip);
     }
 }
