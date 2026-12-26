@@ -7,10 +7,28 @@ use naive_core::config::{DnsMode, PerAppMode, ProxyMode};
 use naive_core::controller::EngineController;
 use naive_core::updater::list_rule_metas;
 use slint::{Model, ModelRc, SharedString, VecModel};
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::fs;
 use std::rc::Rc;
 use std::sync::{Mutex, OnceLock};
+
+thread_local! {
+    /// Tracks `(log_version, log_tab)` last rendered into `MainWindow.log_text` so
+    /// periodic UI syncs skip rebuilding/repainting the log `TextEdit` when unchanged.
+    static LAST_RENDERED_LOGS: Cell<(u64, i32)> = const { Cell::new((0, -1)) };
+}
+
+#[inline]
+fn set_str_if_changed(
+    current: SharedString,
+    new_val: &str,
+    setter: impl FnOnce(SharedString),
+) {
+    if current.as_str() != new_val {
+        setter(SharedString::from(new_val));
+    }
+}
 
 static NODE_LATENCIES: OnceLock<Mutex<HashMap<String, (String, i32)>>> = OnceLock::new();
 
@@ -50,6 +68,7 @@ pub(crate) fn clear_cached_latencies() {
 }
 
 pub fn sync_static_ui(win: &MainWindow, ctrl: &EngineController) {
+    LAST_RENDERED_LOGS.with(|c| c.set((0, -1)));
     let cfg = ctrl.config();
     win.set_routing_mode(cfg.routing_mode.as_str().into());
     win.set_routing_mode_idx(routing_mode_to_index(cfg.routing_mode));
@@ -166,59 +185,89 @@ pub fn sync_static_ui(win: &MainWindow, ctrl: &EngineController) {
 
 pub fn sync_live_ui(win: &MainWindow, ctrl: &EngineController) {
     let snap = ctrl.snapshot();
-    let live_cfg = ctrl.config();
-    let live_mode = live_cfg.routing_mode;
+    let (live_mode, live_close_to_tray, live_show_tray_speed) = {
+        let cfg = ctrl.config();
+        (cfg.routing_mode, cfg.close_to_tray, cfg.show_tray_speed)
+    };
     if win.get_routing_mode().as_str() != live_mode.as_str() {
         win.set_routing_mode(live_mode.as_str().into());
         win.set_routing_mode_idx(routing_mode_to_index(live_mode));
     }
-    if win.get_opt_close_to_tray() != live_cfg.close_to_tray {
-        win.set_opt_close_to_tray(live_cfg.close_to_tray);
+    if win.get_opt_close_to_tray() != live_close_to_tray {
+        win.set_opt_close_to_tray(live_close_to_tray);
     }
-    if win.get_opt_show_tray_speed() != live_cfg.show_tray_speed {
-        win.set_opt_show_tray_speed(live_cfg.show_tray_speed);
+    if win.get_opt_show_tray_speed() != live_show_tray_speed {
+        win.set_opt_show_tray_speed(live_show_tray_speed);
     }
-    win.set_proxy_running(snap.running);
-    win.set_naive_running(snap.naive_running);
-    win.set_active_node_label(snap.active_node_label.into());
-    win.set_failover_label(
-        if snap.using_backup {
-            "备用节点接管"
-        } else {
-            "主节点在线"
-        }
-        .into(),
-    );
-    win.set_naive_version(snap.naive_version.into());
+    if win.get_proxy_running() != snap.running {
+        win.set_proxy_running(snap.running);
+    }
+    if win.get_naive_running() != snap.naive_running {
+        win.set_naive_running(snap.naive_running);
+    }
+    set_str_if_changed(win.get_active_node_label(), &snap.active_node_label, |s| {
+        win.set_active_node_label(s);
+    });
+    let failover_text = if snap.using_backup {
+        "备用节点接管"
+    } else {
+        "主节点在线"
+    };
+    set_str_if_changed(win.get_failover_label(), failover_text, |s| {
+        win.set_failover_label(s);
+    });
+    set_str_if_changed(win.get_naive_version(), &snap.naive_version, |s| {
+        win.set_naive_version(s);
+    });
 
     let up = fmt_bytes(snap.tx_bytes);
     let down = fmt_bytes(snap.rx_bytes);
     let uptime = fmt_uptime(snap.uptime_secs);
 
-    win.set_stat_upload(up.clone().into());
-    win.set_stat_download(down.clone().into());
-    win.set_stat_conns(format!("TCP {} · UDP {}", snap.active_tcp, snap.active_udp).into());
-    win.set_stat_uptime(uptime.clone().into());
-    win.set_traffic_summary(format!("↑ {up}   ↓ {down}").into());
-    win.set_conn_summary(
-        format!(
-            "TCP: {}  |  UDP: {}  |  运行时长: {}",
-            snap.active_tcp, snap.active_udp, uptime
-        )
-        .into(),
+    set_str_if_changed(win.get_stat_upload(), &up, |s| win.set_stat_upload(s));
+    set_str_if_changed(win.get_stat_download(), &down, |s| win.set_stat_download(s));
+    let stat_conns = format!("TCP {} · UDP {}", snap.active_tcp, snap.active_udp);
+    set_str_if_changed(win.get_stat_conns(), &stat_conns, |s| {
+        win.set_stat_conns(s);
+    });
+    set_str_if_changed(win.get_stat_uptime(), &uptime, |s| win.set_stat_uptime(s));
+    let traffic_summary = format!("↑ {up}   ↓ {down}");
+    set_str_if_changed(win.get_traffic_summary(), &traffic_summary, |s| {
+        win.set_traffic_summary(s);
+    });
+    let conn_summary = format!(
+        "TCP: {}  |  UDP: {}  |  运行时长: {}",
+        snap.active_tcp, snap.active_udp, uptime
     );
-    win.set_rule_summary(
-        format!(
-            "大陆域名: {} | 大陆IP: {}/{} | GFWList: {} | 广告: {}",
-            snap.rules.chinalist_domains,
-            snap.rules.chnroute_v4,
-            snap.rules.chnroute_v6,
-            snap.rules.gfwlist_domains,
-            snap.rules.adblock_domains
-        )
-        .into(),
+    set_str_if_changed(win.get_conn_summary(), &conn_summary, |s| {
+        win.set_conn_summary(s);
+    });
+    let rule_summary = format!(
+        "大陆域名: {} | 大陆IP: {}/{} | GFWList: {} | 广告: {}",
+        snap.rules.chinalist_domains,
+        snap.rules.chnroute_v4,
+        snap.rules.chnroute_v6,
+        snap.rules.gfwlist_domains,
+        snap.rules.adblock_domains
     );
+    set_str_if_changed(win.get_rule_summary(), &rule_summary, |s| {
+        win.set_rule_summary(s);
+    });
     if win.get_active_tab() == 2 {
-        win.set_log_text(format_logs_for_tab(ctrl.logs(), win.get_log_tab()).into());
+        let log_tab = win.get_log_tab();
+        let log_ver = ctrl.logs().version();
+        let changed = LAST_RENDERED_LOGS.with(|c| {
+            let prev = c.get();
+            if prev != (log_ver, log_tab) {
+                c.set((log_ver, log_tab));
+                true
+            } else {
+                false
+            }
+        });
+        if changed {
+            let text = format_logs_for_tab(ctrl.logs(), log_tab);
+            set_str_if_changed(win.get_log_text(), &text, |s| win.set_log_text(s));
+        }
     }
 }

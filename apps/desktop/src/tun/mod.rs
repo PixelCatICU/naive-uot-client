@@ -49,11 +49,17 @@ pub struct DesktopTunGuard {
     direct_cleanup: Option<Arc<Mutex<linux::LinuxRouteCleanupGuard>>>,
     #[cfg(target_os = "windows")]
     direct_cleanup: Option<Arc<Mutex<windows::WindowsRouteCleanupGuard>>>,
+    #[cfg(target_os = "windows")]
+    stop_event: Option<Arc<windows::WinStopEvent>>,
 }
 
 impl DesktopTunGuard {
     pub fn signal_stop(&self) {
         self.stop_flag.store(true, Ordering::Release);
+        #[cfg(target_os = "windows")]
+        if let Some(ref ev) = self.stop_event {
+            ev.signal();
+        }
     }
 
     pub fn is_helper_disconnected(&self) -> bool {

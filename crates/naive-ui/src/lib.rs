@@ -179,14 +179,14 @@ pub fn build_main_window(
         });
     }
 
-    // Periodic 1.5s live status & log refresh timer
+    // Periodic 2s live status & log refresh timer (diff-only; zero repaints when unchanged)
     let timer = slint::Timer::default();
     {
         let w = win.as_weak();
         let c = ctrl.clone();
         timer.start(
             slint::TimerMode::Repeated,
-            Duration::from_millis(1500),
+            Duration::from_millis(2000),
             move || {
                 if let Some(win) = w.upgrade() {
                     sync_live_ui(&win, &c);

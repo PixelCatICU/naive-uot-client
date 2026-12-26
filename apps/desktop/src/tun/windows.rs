@@ -166,7 +166,63 @@ extern "system" {
         lp_proc_name: *const u8,
     ) -> *const std::ffi::c_void;
     fn FreeLibrary(h_lib_module: *mut std::ffi::c_void) -> i32;
-    fn WaitForSingleObject(h_handle: *mut std::ffi::c_void, dw_milliseconds: u32) -> u32;
+    fn CreateEventW(
+        lp_event_attributes: *mut std::ffi::c_void,
+        b_manual_reset: i32,
+        b_initial_state: i32,
+        lp_name: *const u16,
+    ) -> *mut std::ffi::c_void;
+    fn SetEvent(h_event: *mut std::ffi::c_void) -> i32;
+    fn WaitForMultipleObjects(
+        n_count: u32,
+        lp_handles: *const *mut std::ffi::c_void,
+        b_wait_all: i32,
+        dw_milliseconds: u32,
+    ) -> u32;
+}
+
+#[cfg(target_os = "windows")]
+pub(super) struct WinStopEvent(*mut std::ffi::c_void);
+
+#[cfg(target_os = "windows")]
+unsafe impl Send for WinStopEvent {}
+#[cfg(target_os = "windows")]
+unsafe impl Sync for WinStopEvent {}
+
+#[cfg(target_os = "windows")]
+impl WinStopEvent {
+    fn new() -> Option<Self> {
+        let h = unsafe { CreateEventW(std::ptr::null_mut(), 1, 0, std::ptr::null()) };
+        if h.is_null() {
+            None
+        } else {
+            Some(Self(h))
+        }
+    }
+
+    pub(super) fn signal(&self) {
+        if !self.0.is_null() {
+            unsafe {
+                let _ = SetEvent(self.0);
+            }
+        }
+    }
+
+    fn raw(&self) -> *mut std::ffi::c_void {
+        self.0
+    }
+}
+
+#[cfg(target_os = "windows")]
+impl Drop for WinStopEvent {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe {
+                let _ = CloseHandle(self.0);
+            }
+            self.0 = std::ptr::null_mut();
+        }
+    }
 }
 
 #[cfg(target_os = "windows")]
@@ -699,10 +755,13 @@ pub(super) fn open_desktop_tun(
     let (in_tx, in_rx) = mpsc::channel::<Vec<u8>>(256);
     let (out_tx, mut out_rx) = mpsc::channel::<Vec<u8>>(256);
     let stop = Arc::new(AtomicBool::new(false));
+    let stop_event = WinStopEvent::new().map(Arc::new);
 
     let rt_r = runtime.clone();
     let stop_r = stop.clone();
+    let stop_ev_r = stop_event.clone();
     let reader_join = std::thread::spawn(move || {
+        const INFINITE: u32 = 0xFFFF_FFFF;
         let read_event = unsafe { (rt_r.api.get_read_wait_event)(rt_r.session) };
         while !stop_r.load(Ordering::Acquire) {
             let mut pkt_size: u32 = 0;
@@ -719,8 +778,17 @@ pub(super) fn open_desktop_tun(
             let err = unsafe { GetLastError() };
             if err == ERROR_NO_MORE_ITEMS {
                 if !read_event.is_null() {
-                    unsafe {
-                        let _ = WaitForSingleObject(read_event, 50);
+                    if let Some(ref stop_ev) = stop_ev_r {
+                        // True 0 Hz idle sleep: kernel wakes immediately on packet arrival OR stop signal.
+                        let handles = [read_event, stop_ev.raw()];
+                        unsafe {
+                            let _ = WaitForMultipleObjects(2, handles.as_ptr(), 0, INFINITE);
+                        }
+                    } else {
+                        let handles = [read_event];
+                        unsafe {
+                            let _ = WaitForMultipleObjects(1, handles.as_ptr(), 0, 500);
+                        }
                     }
                 } else {
                     std::thread::sleep(std::time::Duration::from_millis(5));
@@ -771,6 +839,7 @@ pub(super) fn open_desktop_tun(
             reader_join: Some(reader_join),
             writer_join: Some(writer_join),
             direct_cleanup: Some(Arc::new(Mutex::new(cleanup))),
+            stop_event,
         },
         outbound_ifindex: default_route.ifindex,
         so_mark: 0,

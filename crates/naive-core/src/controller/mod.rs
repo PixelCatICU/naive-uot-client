@@ -808,11 +808,12 @@ impl EngineController {
     }
 
     pub fn snapshot(&self) -> RuntimeSnapshot {
-        let cfg = self.config();
-        let active_label = cfg
-            .active_node()
-            .map(|n| n.display_label())
-            .unwrap_or_else(|| "未选择节点".to_string());
+        let active_label = {
+            let cfg = self.config.read().unwrap();
+            cfg.active_node()
+                .map(|n| n.display_label())
+                .unwrap_or_else(|| "未选择节点".to_string())
+        };
         let naive_ver = self.naive_version();
         let rules = self.last_rule_stats.read().unwrap().clone();
 

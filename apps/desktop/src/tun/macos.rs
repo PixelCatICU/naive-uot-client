@@ -618,7 +618,7 @@ fn spawn_macos_tun_threads(
     let reader_join = std::thread::spawn(move || {
         let mut buf = vec![0u8; mtu + 128];
         while !stop_r.load(Ordering::Acquire) {
-            let ready = poll_fd(fd_r.raw(), libc::POLLIN, 50);
+            let ready = poll_fd(fd_r.raw(), libc::POLLIN, 250);
             if ready < 0 {
                 let err = std::io::Error::last_os_error();
                 if err.kind() == std::io::ErrorKind::Interrupted {

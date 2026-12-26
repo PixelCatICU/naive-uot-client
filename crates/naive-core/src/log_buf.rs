@@ -1,4 +1,5 @@
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -21,6 +22,7 @@ struct LogInner {
 pub struct LogStore {
     max_lines: usize,
     inner: Arc<RwLock<LogInner>>,
+    version: Arc<AtomicU64>,
 }
 
 impl LogStore {
@@ -28,7 +30,14 @@ impl LogStore {
         Self {
             max_lines: max_lines.max(64),
             inner: Arc::new(RwLock::new(LogInner::default())),
+            version: Arc::new(AtomicU64::new(1)),
         }
+    }
+
+    /// Monotonic counter incremented on every `push` or `clear`, allowing UI timers
+    /// to skip log formatting and redraws when no new log entries arrived.
+    pub fn version(&self) -> u64 {
+        self.version.load(Ordering::Acquire)
     }
 
     pub fn push(&self, cat: LogCategory, msg: impl AsRef<str>) {
@@ -51,6 +60,7 @@ impl LogStore {
             q.pop_front();
         }
         q.push_back(line);
+        self.version.fetch_add(1, Ordering::Release);
     }
 
     pub fn get_text(&self, cat: LogCategory) -> String {
@@ -85,5 +95,6 @@ impl LogStore {
                 g.updater.clear();
             }
         }
+        self.version.fetch_add(1, Ordering::Release);
     }
 }

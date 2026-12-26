@@ -312,9 +312,6 @@ pub async fn run_tun_stack(
     let (udp_reply_tx, mut udp_reply_rx) = mpsc::channel::<UdpReply>(256);
     let udp_pool = UdpRelayPool::new(ctx.clone(), udp_reply_tx);
 
-    let mut tick = tokio::time::interval(Duration::from_millis(5));
-    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-
     ctx.logs
         .push(LogCategory::Router, format!("TUN smoltcp stack started (mtu={mtu})"));
 
@@ -349,6 +346,7 @@ pub async fn run_tun_stack(
 
         iface.poll(SmolInstant::now(), &mut dev, &mut sockets);
 
+        let mut need_post_poll = false;
         let now = Instant::now();
         let mut dead_handles = Vec::new();
         for (&handle, entry) in tcp_bridges.iter_mut() {
@@ -378,6 +376,7 @@ pub async fn run_tun_stack(
                     });
                     if consumed > 0 {
                         entry.last_active = now;
+                        need_post_poll = true;
                     } else {
                         break;
                     }
@@ -426,6 +425,7 @@ pub async fn run_tun_stack(
             };
             if sent_any {
                 entry.last_active = now;
+                need_post_poll = true;
             }
             if let Some(w) = waker_to_wake {
                 w.wake();
@@ -434,9 +434,11 @@ pub async fn run_tun_stack(
             // 3. Half-close / abort transitions
             if aborted && sock.is_open() {
                 sock.abort();
+                need_post_poll = true;
             } else if shutdown_now && !entry.fin_sent && sock.may_send() {
                 sock.close();
                 entry.fin_sent = true;
+                need_post_poll = true;
             }
 
             // 4. Reap closed, TimeWait, or stale half-open / closing sockets
@@ -451,6 +453,7 @@ pub async fn run_tun_stack(
 
             if is_stale_half_open || is_stale_closing {
                 sock.abort();
+                need_post_poll = true;
                 dead_handles.push(handle);
             } else if matches!(state, TcpState::Closed | TcpState::TimeWait) {
                 dead_handles.push(handle);
@@ -463,9 +466,12 @@ pub async fn run_tun_stack(
             }
             active_tuples.retain(|_, h| *h != handle);
             sockets.remove(handle);
+            need_post_poll = true;
         }
 
-        iface.poll(SmolInstant::now(), &mut dev, &mut sockets);
+        if need_post_poll {
+            iface.poll(SmolInstant::now(), &mut dev, &mut sockets);
+        }
 
         while let Some(out_pkt) = dev.tx_queue.pop_front() {
             match tun_out_tx.try_send(out_pkt) {
@@ -477,9 +483,24 @@ pub async fn run_tun_stack(
             }
         }
 
+        // Event-driven sleep using smoltcp's own `poll_delay`:
+        // - Zero wakeups (0.0% CPU) when idle with no active TCP sockets
+        // - Exact TCP timer wakeup (clamped 2ms..1000ms) when retransmits/ACKs are pending
+        // - 5s reaper cadence when active TCP sockets have no pending smoltcp timer
+        let poll_wait: Option<Duration> = match iface.poll_delay(SmolInstant::now(), &sockets) {
+            Some(d) => Some(Duration::from_millis(d.total_millis().clamp(2, 1000))),
+            None if !tcp_bridges.is_empty() => Some(Duration::from_secs(5)),
+            None => None,
+        };
+
         tokio::select! {
             _ = tun_wake.notified() => {}
-            _ = tick.tick() => {}
+            _ = async {
+                match poll_wait {
+                    Some(d) => tokio::time::sleep(d).await,
+                    None => std::future::pending::<()>().await,
+                }
+            } => {}
             pkt = tun_in_rx.recv() => {
                 match pkt {
                     Some(p) => ingest_packet(
