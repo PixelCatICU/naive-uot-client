@@ -7,7 +7,16 @@ use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
 
 fn build_tray_icon(running: bool) -> Result<Icon, String> {
     let (rgba, width, height) = render_tray_rgba(running);
-    Icon::from_rgba(rgba, width, height).map_err(|e| e.to_string())
+    let res = Icon::from_rgba(rgba, width, height).map_err(|e| e.to_string());
+    #[cfg(target_os = "windows")]
+    {
+        // Fall back to the embedded Win32 app icon resource (ordinal 1) if CreateIcon ever fails.
+        res.or_else(|_| Icon::from_resource(1, None).map_err(|e| e.to_string()))
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        res
+    }
 }
 
 pub(super) struct CrossPlatformTray {
@@ -21,10 +30,17 @@ impl CrossPlatformTray {
     pub(super) fn new(menu: Menu, initial_tooltip: &str) -> Result<Self, String> {
         let icon_stopped = build_tray_icon(false)?;
         let icon_running = build_tray_icon(true)?;
-        let tray = TrayIconBuilder::new()
+        let mut builder = TrayIconBuilder::new()
             .with_tooltip(initial_tooltip)
             .with_menu(Box::new(menu))
-            .with_icon(icon_stopped.clone())
+            .with_icon(icon_stopped.clone());
+        #[cfg(target_os = "windows")]
+        {
+            // Standard Windows tray UX: left-click / double-click restores main window,
+            // right-click opens the context menu.
+            builder = builder.with_menu_on_left_click(false);
+        }
+        let tray = builder
             .build()
             .map_err(|e| format!("create tray icon failed: {e}"))?;
         Ok(Self {

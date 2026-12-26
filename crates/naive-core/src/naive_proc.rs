@@ -18,6 +18,104 @@ pub struct NaiveProcess {
     child: Child,
     config_path: PathBuf,
     log_tasks: Vec<JoinHandle<()>>,
+    #[cfg(target_os = "windows")]
+    _job: Option<win_job::ChildJobHandle>,
+}
+
+#[cfg(target_os = "windows")]
+mod win_job {
+    use std::ffi::c_void;
+
+    #[allow(dead_code)]
+    #[repr(C)]
+    struct JobObjectBasicLimitInformation {
+        per_process_user_time_limit: i64,
+        per_job_user_time_limit: i64,
+        limit_flags: u32,
+        minimum_working_set_size: usize,
+        maximum_working_set_size: usize,
+        active_process_limit: u32,
+        affinity: usize,
+        priority_class: u32,
+        scheduling_class: u32,
+    }
+
+    #[allow(dead_code)]
+    #[repr(C)]
+    struct IoCounters {
+        read_operation_count: u64,
+        write_operation_count: u64,
+        other_operation_count: u64,
+        read_transfer_count: u64,
+        write_transfer_count: u64,
+        other_transfer_count: u64,
+    }
+
+    #[allow(dead_code)]
+    #[repr(C)]
+    struct JobObjectExtendedLimitInformation {
+        basic_limit_information: JobObjectBasicLimitInformation,
+        io_info: IoCounters,
+        process_memory_limit: usize,
+        job_memory_limit: usize,
+        peak_process_memory_used: usize,
+        peak_job_memory_used: usize,
+    }
+
+    const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS: u32 = 9;
+    const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x0000_2000;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn CreateJobObjectW(lp_job_attributes: *mut c_void, lp_name: *const u16) -> *mut c_void;
+        fn SetInformationJobObject(
+            h_job: *mut c_void,
+            job_object_information_class: u32,
+            lp_job_object_information: *const c_void,
+            cb_job_object_information_length: u32,
+        ) -> i32;
+        fn AssignProcessToJobObject(h_job: *mut c_void, h_process: *mut c_void) -> i32;
+        fn CloseHandle(h_object: *mut c_void) -> i32;
+    }
+
+    pub(super) struct ChildJobHandle(*mut c_void);
+
+    unsafe impl Send for ChildJobHandle {}
+    unsafe impl Sync for ChildJobHandle {}
+
+    impl Drop for ChildJobHandle {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe {
+                    let _ = CloseHandle(self.0);
+                }
+                self.0 = std::ptr::null_mut();
+            }
+        }
+    }
+
+    pub(super) fn attach_kill_on_close_job(child: &tokio::process::Child) -> Option<ChildJobHandle> {
+        let raw_handle = child.raw_handle()?;
+        unsafe {
+            let job = CreateJobObjectW(std::ptr::null_mut(), std::ptr::null());
+            if job.is_null() {
+                return None;
+            }
+            let mut info: JobObjectExtendedLimitInformation = std::mem::zeroed();
+            info.basic_limit_information.limit_flags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            let ok = SetInformationJobObject(
+                job,
+                JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS,
+                &info as *const JobObjectExtendedLimitInformation as *const c_void,
+                std::mem::size_of::<JobObjectExtendedLimitInformation>() as u32,
+            );
+            if ok == 0 || AssignProcessToJobObject(job, raw_handle as *mut c_void) == 0 {
+                let _ = CloseHandle(job);
+                return None;
+            }
+            Some(ChildJobHandle(job))
+        }
+    }
 }
 
 impl Drop for NaiveProcess {
@@ -123,10 +221,15 @@ impl NaiveProcess {
             }));
         }
 
+        #[cfg(target_os = "windows")]
+        let _job = win_job::attach_kill_on_close_job(&child);
+
         Ok(Self {
             child,
             config_path,
             log_tasks,
+            #[cfg(target_os = "windows")]
+            _job,
         })
     }
 

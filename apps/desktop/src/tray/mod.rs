@@ -313,7 +313,17 @@ pub fn set_menu_event_handler<F>(handler: F)
 where
     F: Fn(MenuEvent) + Send + Sync + 'static,
 {
-    MenuEvent::set_event_handler(Some(handler));
+    MenuEvent::set_event_handler(Some(std::sync::Arc::new(handler)));
+}
+
+/// Register an event-driven tray icon click callback (used on Windows/Linux so left-click
+/// or double-click on the notification area icon restores the main window).
+#[cfg(not(target_os = "macos"))]
+pub fn set_tray_icon_event_handler<F>(handler: F)
+where
+    F: Fn(tray_icon::TrayIconEvent) + Send + Sync + 'static,
+{
+    tray_icon::TrayIconEvent::set_event_handler(Some(handler));
 }
 
 #[cfg(test)]

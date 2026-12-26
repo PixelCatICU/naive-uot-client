@@ -57,6 +57,108 @@ struct RunningSession {
     server_ips: Vec<IpAddr>,
     so_mark: u32,
     outbound_ifindex: u32,
+    effective_mixed_port: u16,
+}
+
+fn is_port_conflict_error(err: &std::io::Error) -> bool {
+    matches!(
+        err.kind(),
+        std::io::ErrorKind::AddrInUse | std::io::ErrorKind::PermissionDenied
+    )
+}
+
+fn next_fallback_port(port: u16) -> u16 {
+    if !(1024..65535).contains(&port) {
+        10240
+    } else {
+        port + 1
+    }
+}
+
+/// Bind a local TCP listener on `bind_host:preferred_port`, automatically falling back
+/// to nearby free ports (or an OS ephemeral port) if `preferred_port` is already in use
+/// (`WSAEADDRINUSE` / `os error 10048`) or reserved by Windows Hyper-V/WinNAT (`os error 10013`).
+async fn bind_tcp_with_fallback(
+    bind_host: &str,
+    preferred_port: u16,
+    exclude_ports: &[u16],
+) -> Result<(TcpListener, u16), String> {
+    let mut first_err = None;
+    if !exclude_ports.contains(&preferred_port) {
+        let addr = format!("{bind_host}:{preferred_port}");
+        match TcpListener::bind(&addr).await {
+            Ok(listener) => {
+                let actual = listener
+                    .local_addr()
+                    .map(|a| a.port())
+                    .unwrap_or(preferred_port);
+                return Ok((listener, actual));
+            }
+            Err(e) if is_port_conflict_error(&e) => {
+                first_err = Some(e);
+            }
+            Err(e) => {
+                return Err(format!("本地混合代理端口 {addr} 绑定失败: {e}"));
+            }
+        }
+    }
+
+    let mut candidate = next_fallback_port(preferred_port);
+    for _ in 0..32 {
+        if !exclude_ports.contains(&candidate) {
+            let addr = format!("{bind_host}:{candidate}");
+            if let Ok(listener) = TcpListener::bind(&addr).await {
+                let actual = listener.local_addr().map(|a| a.port()).unwrap_or(candidate);
+                return Ok((listener, actual));
+            }
+        }
+        candidate = next_fallback_port(candidate);
+    }
+
+    let ephemeral_addr = format!("{bind_host}:0");
+    match TcpListener::bind(&ephemeral_addr).await {
+        Ok(listener) => {
+            let actual = listener
+                .local_addr()
+                .map_err(|e| format!("读取本地混合代理动态端口失败: {e}"))?
+                .port();
+            Ok((listener, actual))
+        }
+        Err(e) => {
+            let reason = first_err.unwrap_or(e);
+            Err(format!(
+                "本地混合代理端口 {bind_host}:{preferred_port} 绑定失败（自动回退也失败）: {reason}"
+            ))
+        }
+    }
+}
+
+/// Probe `127.0.0.1:preferred_port` for internal `naive` SOCKS listen ports, automatically
+/// picking a nearby free loopback port if occupied (e.g. by v2rayN on 10808/10809 or Hyper-V).
+fn pick_available_loopback_port(preferred_port: u16, exclude_ports: &[u16]) -> Result<u16, String> {
+    if !exclude_ports.contains(&preferred_port)
+        && std::net::TcpListener::bind(("127.0.0.1", preferred_port)).is_ok()
+    {
+        return Ok(preferred_port);
+    }
+
+    let mut candidate = next_fallback_port(preferred_port);
+    for _ in 0..32 {
+        if !exclude_ports.contains(&candidate)
+            && std::net::TcpListener::bind(("127.0.0.1", candidate)).is_ok()
+        {
+            return Ok(candidate);
+        }
+        candidate = next_fallback_port(candidate);
+    }
+
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0))
+        .map_err(|e| format!("分配本地内部代理端口失败: {e}"))?;
+    let port = listener
+        .local_addr()
+        .map_err(|e| format!("读取本地内部代理端口失败: {e}"))?
+        .port();
+    Ok(port)
 }
 
 pub struct EngineController {
@@ -249,12 +351,50 @@ impl EngineController {
                 "未找到 naive 内核二进制，请先在「自动更新」中下载或检查安装包".to_string()
             })?;
 
-        // Pre-bind local mixed proxy listener before spawning naive so port conflicts fail fast
+        // Pre-bind local mixed proxy listener before spawning naive, automatically falling back
+        // to an available port if the preferred port is occupied (e.g. Windows os error 10048/10013).
         let bind_host = if cfg.allow_lan { "0.0.0.0" } else { "127.0.0.1" };
-        let mixed_addr = format!("{bind_host}:{}", cfg.mixed_port);
-        let mixed_listener = TcpListener::bind(&mixed_addr)
-            .await
-            .map_err(|e| format!("本地混合代理端口 {mixed_addr} 绑定失败: {e}"))?;
+        let (mixed_listener, effective_mixed_port) =
+            bind_tcp_with_fallback(bind_host, cfg.mixed_port, &[]).await?;
+        if effective_mixed_port != cfg.mixed_port {
+            self.logs.push(
+                LogCategory::Router,
+                format!(
+                    "本地混合代理端口 {bind_host}:{} 已被占用或受系统保留，已自动切换至 {bind_host}:{effective_mixed_port}",
+                    cfg.mixed_port
+                ),
+            );
+        }
+
+        let effective_primary_port =
+            pick_available_loopback_port(cfg.primary_socks_port, &[effective_mixed_port])?;
+        if effective_primary_port != cfg.primary_socks_port {
+            self.logs.push(
+                LogCategory::Naive,
+                format!(
+                    "内部主节点端口 127.0.0.1:{} 已被占用，已自动切换至 127.0.0.1:{effective_primary_port}",
+                    cfg.primary_socks_port
+                ),
+            );
+        }
+        let effective_backup_port = if backup.is_some() {
+            let p = pick_available_loopback_port(
+                cfg.backup_socks_port,
+                &[effective_mixed_port, effective_primary_port],
+            )?;
+            if p != cfg.backup_socks_port {
+                self.logs.push(
+                    LogCategory::Naive,
+                    format!(
+                        "内部备用节点端口 127.0.0.1:{} 已被占用，已自动切换至 127.0.0.1:{p}",
+                        cfg.backup_socks_port
+                    ),
+                );
+            }
+            p
+        } else {
+            cfg.backup_socks_port
+        };
 
         // Pre-resolve proxy server IPs for anti-loop bypass and naive host-resolver-rules injection.
         // Prefer freshly pre-resolved IPs from `collect_tun_bypass_ips()`; if absent and
@@ -284,10 +424,15 @@ impl EngineController {
             None
         };
 
+        let mut naive_cfg = cfg.clone();
+        naive_cfg.mixed_port = effective_mixed_port;
+        naive_cfg.primary_socks_port = effective_primary_port;
+        naive_cfg.backup_socks_port = effective_backup_port;
+
         let run_dir = self.data_dir.join("run");
         let naive = NaiveProcess::start_with_ips(
             &bin_path,
-            &cfg,
+            &naive_cfg,
             &primary,
             backup.as_ref(),
             primary_resolved_ip,
@@ -301,10 +446,10 @@ impl EngineController {
         *self.last_rule_stats.write().unwrap() = rules_engine.stats();
         let rules = Arc::new(RwLock::new(rules_engine));
 
-        let primary_socks = format!("127.0.0.1:{}", cfg.primary_socks_port);
+        let primary_socks = format!("127.0.0.1:{effective_primary_port}");
         let backup_socks = backup
             .as_ref()
-            .map(|_| format!("127.0.0.1:{}", cfg.backup_socks_port));
+            .map(|_| format!("127.0.0.1:{effective_backup_port}"));
         let upstream = UpstreamManager::new(
             primary_socks,
             backup_socks,
@@ -365,12 +510,13 @@ impl EngineController {
             server_ips,
             so_mark,
             outbound_ifindex,
+            effective_mixed_port,
         });
         let _ = self.update_config(|c| c.enabled = true);
         self.logs.push(
             LogCategory::Router,
             format!(
-                "服务已启动：节点={}, 模式={}",
+                "服务已启动：节点={}, 模式={}, 本地端口={bind_host}:{effective_mixed_port}",
                 primary.display_label(),
                 cfg.routing_mode.as_str()
             ),
@@ -383,7 +529,7 @@ impl EngineController {
     pub async fn hot_swap_upstream(&self) -> Result<(), String> {
         let _life = self.lifecycle.lock().await;
 
-        let (session_dns, primary_socks_port, so_mark, outbound_ifindex) = {
+        let (session_dns, primary_socks_port, so_mark, outbound_ifindex, effective_mixed_port) = {
             let guard = self.session.lock().unwrap();
             let Some(ref sess) = *guard else {
                 return Ok(());
@@ -393,6 +539,7 @@ impl EngineController {
                 sess.ctx.upstream.primary_addr.port(),
                 sess.so_mark,
                 sess.outbound_ifindex,
+                sess.effective_mixed_port,
             )
         };
 
@@ -442,8 +589,17 @@ impl EngineController {
         }
 
         // Keep listening port aligned with the live UpstreamManager primary_addr.
+        let effective_backup_port = if backup.is_some() {
+            pick_available_loopback_port(
+                cfg.backup_socks_port,
+                &[effective_mixed_port, primary_socks_port],
+            )?
+        } else {
+            cfg.backup_socks_port
+        };
         let mut naive_cfg = cfg.clone();
         naive_cfg.primary_socks_port = primary_socks_port;
+        naive_cfg.backup_socks_port = effective_backup_port;
         let run_dir = self.data_dir.join("run");
         let new_naive = match NaiveProcess::start_with_ips(
             &bin_path,
@@ -474,7 +630,7 @@ impl EngineController {
         let new_stats = new_rules.stats();
         let backup_socks = backup
             .as_ref()
-            .map(|_| format!("127.0.0.1:{}", cfg.backup_socks_port));
+            .map(|_| format!("127.0.0.1:{effective_backup_port}"));
 
         let swap_outcome = {
             let mut guard = self.session.lock().unwrap();
@@ -558,6 +714,16 @@ impl EngineController {
 
     pub fn is_running_sync(&self) -> bool {
         self.session.lock().unwrap().is_some()
+    }
+
+    /// Return the actual bound local mixed proxy port of the running session (or the configured
+    /// `mixed_port` when stopped), ensuring OS system proxy uses the live port after auto-fallback.
+    pub fn effective_mixed_port(&self) -> u16 {
+        if let Some(ref sess) = *self.session.lock().unwrap() {
+            sess.effective_mixed_port
+        } else {
+            self.config.read().unwrap().mixed_port
+        }
     }
 
     /// Cheaply read `(running, tx_bytes, rx_bytes)` without cloning config or probing child status.
@@ -775,6 +941,7 @@ mod tests {
                 server_ips,
                 so_mark: 0,
                 outbound_ifindex: 0,
+                effective_mixed_port: cfg.mixed_port,
             });
 
             // Switch live to Global mode: proxy server IP MUST stay Direct (anti-loop),
@@ -1202,5 +1369,21 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn bind_tcp_and_loopback_port_auto_fallback_when_occupied() {
+        let occupied = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let busy_port = occupied.local_addr().unwrap().port();
+
+        let (_listener, fallback_mixed) = bind_tcp_with_fallback("127.0.0.1", busy_port, &[])
+            .await
+            .expect("should automatically fall back when preferred port is occupied");
+        assert_ne!(fallback_mixed, busy_port);
+
+        let fallback_socks = pick_available_loopback_port(busy_port, &[fallback_mixed])
+            .expect("should pick free loopback port when preferred port is occupied");
+        assert_ne!(fallback_socks, busy_port);
+        assert_ne!(fallback_socks, fallback_mixed);
     }
 }

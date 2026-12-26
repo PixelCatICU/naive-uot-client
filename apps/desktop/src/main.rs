@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod single_instance;
 mod sysproxy;
 mod tray;
 mod tun;
@@ -48,6 +49,11 @@ thread_local! {
 
     /// Main-thread handle to the active tray & controller context for event-driven menu callbacks.
     static MAIN_TRAY_CTX: RefCell<Option<TrayActionCtx>> = const { RefCell::new(None) };
+
+    /// Main-thread handle to the Windows single-instance mutex so UAC elevated relaunch can
+    /// release ownership cleanly right before quitting the outgoing process.
+    static SINGLE_INSTANCE_GUARD: RefCell<Option<single_instance::SingleInstanceGuard>> =
+        const { RefCell::new(None) };
 }
 
 static GUI_GENERATION: AtomicU64 = AtomicU64::new(0);
@@ -479,6 +485,11 @@ impl PlatformBridge for DesktopBridge {
                 #[cfg(target_os = "windows")]
                 DesktopTunOpen::ElevatedRelaunched => {
                     let _ = slint::invoke_from_event_loop(|| {
+                        SINGLE_INSTANCE_GUARD.with(|cell| {
+                            if let Some(ref mut g) = *cell.borrow_mut() {
+                                g.release();
+                            }
+                        });
                         let _ = slint::quit_event_loop();
                     });
                     return Ok(());
@@ -500,7 +511,8 @@ impl PlatformBridge for DesktopBridge {
         }
 
         if cfg.proxy_mode == ProxyMode::SystemProxy {
-            match sysproxy::enable_system_proxy(cfg.mixed_port) {
+            let active_port = ctrl.effective_mixed_port();
+            match sysproxy::enable_system_proxy(active_port) {
                 Ok(()) => {
                     self.sysproxy_active.store(true, Ordering::Release);
                 }
@@ -508,8 +520,7 @@ impl PlatformBridge for DesktopBridge {
                     ctrl.logs().push(
                         LogCategory::Router,
                         format!(
-                            "系统代理自动配置失败（可手动配置 127.0.0.1:{}）：{e}",
-                            cfg.mixed_port
+                            "系统代理自动配置失败（可手动配置 127.0.0.1:{active_port}）：{e}"
                         ),
                     );
                 }
@@ -653,6 +664,13 @@ fn main() {
 
     let (cli_data_dir, auto_start) = parse_desktop_cli_flags(&args);
 
+    // On Windows, enforce single-instance execution so double-clicking the app never spawns
+    // a duplicate process colliding on 127.0.0.1:<mixed_port> (WSAEADDRINUSE / os error 10048).
+    // If another instance is already running, wake its window and exit cleanly.
+    let Some(mut single_inst) = single_instance::SingleInstanceGuard::acquire(auto_start) else {
+        return;
+    };
+
     let worker_threads = std::thread::available_parallelism()
         .map(|n| n.get().clamp(2, 4))
         .unwrap_or(4);
@@ -688,10 +706,45 @@ fn main() {
 
     // Native System Tray: event-driven menu clicks + 1 Hz (1000ms) speed/state sync timer.
     let init_cfg = ctrl.config();
-    let tray_opt = tray::create_system_tray(init_cfg.routing_mode, init_cfg.show_tray_speed)
-        .ok()
-        .map(Rc::new);
+    let tray_opt = match tray::create_system_tray(init_cfg.routing_mode, init_cfg.show_tray_speed) {
+        Ok(t) => Some(Rc::new(t)),
+        Err(e) => {
+            ctrl.logs().push(
+                LogCategory::Router,
+                format!("系统托盘图标初始化失败：{e}"),
+            );
+            None
+        }
+    };
     has_tray.set(tray_opt.is_some());
+
+    // Start Windows single-instance wakeup listener so subsequent launches restore this window.
+    {
+        let c_wake = ctrl.clone();
+        let b_wake = bridge.clone();
+        let r_wake = rt.clone();
+        single_inst.start_wakeup_listener(move || {
+            let c2 = c_wake.clone();
+            let b2 = b_wake.clone();
+            let r2 = r_wake.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                MAIN_GUI_SLOT.with(|cell| {
+                    if let Some(slot) = cell.borrow().as_ref() {
+                        let ht = MAIN_TRAY_CTX.with(|tc| {
+                            tc.borrow()
+                                .as_ref()
+                                .map(|ctx| ctx.has_tray.clone())
+                                .unwrap_or_else(|| Rc::new(Cell::new(false)))
+                        });
+                        let _ = open_or_show_main_window(slot, &c2, &r2, &b2, &ht);
+                    }
+                });
+            });
+        });
+    }
+    SINGLE_INSTANCE_GUARD.with(|cell| {
+        *cell.borrow_mut() = Some(single_inst);
+    });
 
     let tray_timer = slint::Timer::default();
     if let Some(t) = tray_opt {
@@ -713,6 +766,36 @@ fn main() {
             let _ = slint::invoke_from_event_loop(move || {
                 handle_tray_menu_event(ev);
             });
+        });
+
+        #[cfg(not(target_os = "macos"))]
+        tray::set_tray_icon_event_handler(move |ev| {
+            let should_show = matches!(
+                ev,
+                tray_icon::TrayIconEvent::Click {
+                    button: tray_icon::MouseButton::Left,
+                    button_state: tray_icon::MouseButtonState::Up,
+                    ..
+                } | tray_icon::TrayIconEvent::DoubleClick {
+                    button: tray_icon::MouseButton::Left,
+                    ..
+                }
+            );
+            if should_show {
+                let _ = slint::invoke_from_event_loop(|| {
+                    MAIN_TRAY_CTX.with(|cell| {
+                        if let Some(ctx) = cell.borrow().as_ref() {
+                            let _ = open_or_show_main_window(
+                                &ctx.gui,
+                                &ctx.ctrl,
+                                &ctx.rt,
+                                &ctx.bridge,
+                                &ctx.has_tray,
+                            );
+                        }
+                    });
+                });
+            }
         });
 
         let c = ctrl.clone();
@@ -764,6 +847,9 @@ fn main() {
         *cell.borrow_mut() = None;
     });
     bridge.stop_proxy(ctrl);
+    SINGLE_INSTANCE_GUARD.with(|cell| {
+        *cell.borrow_mut() = None;
+    });
 }
 
 #[cfg(test)]
