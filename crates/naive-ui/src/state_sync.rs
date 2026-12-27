@@ -6,7 +6,7 @@ use crate::{MainWindow, NodeRow, RuleRow};
 use naive_core::config::{DnsMode, PerAppMode, ProxyMode};
 use naive_core::controller::EngineController;
 use naive_core::updater::list_rule_metas;
-use slint::{Model, ModelRc, SharedString, VecModel};
+use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::fs;
@@ -184,17 +184,16 @@ pub fn sync_static_ui(win: &MainWindow, ctrl: &EngineController) {
 }
 
 pub fn sync_live_ui(win: &MainWindow, ctrl: &EngineController) {
+    // Skip all UI property updates & software rasterization while minimized to taskbar.
+    if win.window().is_minimized() {
+        return;
+    }
+
     let snap = ctrl.snapshot();
-    let (live_mode, live_close_to_tray, live_show_tray_speed) = {
-        let cfg = ctrl.config();
-        (cfg.routing_mode, cfg.close_to_tray, cfg.show_tray_speed)
-    };
+    let (_, live_mode, live_show_tray_speed, _, _, _) = ctrl.tray_snapshot_sync();
     if win.get_routing_mode().as_str() != live_mode.as_str() {
         win.set_routing_mode(live_mode.as_str().into());
         win.set_routing_mode_idx(routing_mode_to_index(live_mode));
-    }
-    if win.get_opt_close_to_tray() != live_close_to_tray {
-        win.set_opt_close_to_tray(live_close_to_tray);
     }
     if win.get_opt_show_tray_speed() != live_show_tray_speed {
         win.set_opt_show_tray_speed(live_show_tray_speed);
@@ -222,38 +221,40 @@ pub fn sync_live_ui(win: &MainWindow, ctrl: &EngineController) {
 
     let up = fmt_bytes(snap.tx_bytes);
     let down = fmt_bytes(snap.rx_bytes);
-    let uptime = fmt_uptime(snap.uptime_secs);
-
-    set_str_if_changed(win.get_stat_upload(), &up, |s| win.set_stat_upload(s));
-    set_str_if_changed(win.get_stat_download(), &down, |s| win.set_stat_download(s));
-    let stat_conns = format!("TCP {} · UDP {}", snap.active_tcp, snap.active_udp);
-    set_str_if_changed(win.get_stat_conns(), &stat_conns, |s| {
-        win.set_stat_conns(s);
-    });
-    set_str_if_changed(win.get_stat_uptime(), &uptime, |s| win.set_stat_uptime(s));
     let traffic_summary = format!("↑ {up}   ↓ {down}");
     set_str_if_changed(win.get_traffic_summary(), &traffic_summary, |s| {
         win.set_traffic_summary(s);
     });
-    let conn_summary = format!(
-        "TCP: {}  |  UDP: {}  |  运行时长: {}",
-        snap.active_tcp, snap.active_udp, uptime
-    );
-    set_str_if_changed(win.get_conn_summary(), &conn_summary, |s| {
-        win.set_conn_summary(s);
-    });
-    let rule_summary = format!(
-        "大陆域名: {} | 大陆IP: {}/{} | GFWList: {} | 广告: {}",
-        snap.rules.chinalist_domains,
-        snap.rules.chnroute_v4,
-        snap.rules.chnroute_v6,
-        snap.rules.gfwlist_domains,
-        snap.rules.adblock_domains
-    );
-    set_str_if_changed(win.get_rule_summary(), &rule_summary, |s| {
-        win.set_rule_summary(s);
-    });
+
+    // Only update ticking uptime / connection / rule / log fields when Tab 2 (数据与日志) is
+    // actually visible, so keeping the Home tab open while idle incurs 0 software repaints on Windows!
     if win.get_active_tab() == 2 {
+        let uptime = fmt_uptime(snap.uptime_secs);
+        set_str_if_changed(win.get_stat_upload(), &up, |s| win.set_stat_upload(s));
+        set_str_if_changed(win.get_stat_download(), &down, |s| win.set_stat_download(s));
+        let stat_conns = format!("TCP {} · UDP {}", snap.active_tcp, snap.active_udp);
+        set_str_if_changed(win.get_stat_conns(), &stat_conns, |s| {
+            win.set_stat_conns(s);
+        });
+        set_str_if_changed(win.get_stat_uptime(), &uptime, |s| win.set_stat_uptime(s));
+        let conn_summary = format!(
+            "TCP: {}  |  UDP: {}  |  运行时长: {}",
+            snap.active_tcp, snap.active_udp, uptime
+        );
+        set_str_if_changed(win.get_conn_summary(), &conn_summary, |s| {
+            win.set_conn_summary(s);
+        });
+        let rule_summary = format!(
+            "大陆域名: {} | 大陆IP: {}/{} | GFWList: {} | 广告: {}",
+            snap.rules.chinalist_domains,
+            snap.rules.chnroute_v4,
+            snap.rules.chnroute_v6,
+            snap.rules.gfwlist_domains,
+            snap.rules.adblock_domains
+        );
+        set_str_if_changed(win.get_rule_summary(), &rule_summary, |s| {
+            win.set_rule_summary(s);
+        });
         let log_tab = win.get_log_tab();
         let log_ver = ctrl.logs().version();
         let changed = LAST_RENDERED_LOGS.with(|c| {

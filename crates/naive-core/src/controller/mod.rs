@@ -43,9 +43,11 @@ pub struct RuntimeSnapshot {
 
 #[derive(Default)]
 struct CachedVersion {
+    configured_path: String,
     path: Option<PathBuf>,
     mtime: Option<SystemTime>,
     version: String,
+    checked_at: Option<std::time::Instant>,
     initialized: bool,
 }
 
@@ -293,18 +295,37 @@ impl EngineController {
         stats
     }
 
-    /// Query `naive --version` with path+mtime caching so 1.5s UI snapshot ticks never respawn `naive`.
+    /// Query `naive --version` with 15s in-memory TTL + path/mtime caching so periodic UI
+    /// snapshot ticks never scan disk or trigger Windows Defender metadata checks every 2s.
     pub fn naive_version(&self) -> String {
-        let cfg = self.config();
-        let located = locate_naive_binary(&cfg.naive_bin_path, &self.data_dir);
+        let configured_path = self.config.read().unwrap().naive_bin_path.clone();
+        let now = std::time::Instant::now();
+        {
+            let cache = self.version_cache.lock().unwrap();
+            if cache.initialized
+                && cache.configured_path == configured_path
+                && cache
+                    .checked_at
+                    .is_some_and(|t| now.saturating_duration_since(t) < Duration::from_secs(15))
+            {
+                return cache.version.clone();
+            }
+        }
+
+        let located = locate_naive_binary(&configured_path, &self.data_dir);
         let mtime = located
             .as_ref()
             .and_then(|p| std::fs::metadata(p).ok())
             .and_then(|m| m.modified().ok());
 
         {
-            let cache = self.version_cache.lock().unwrap();
-            if cache.initialized && cache.path == located && cache.mtime == mtime {
+            let mut cache = self.version_cache.lock().unwrap();
+            if cache.initialized
+                && cache.configured_path == configured_path
+                && cache.path == located
+                && cache.mtime == mtime
+            {
+                cache.checked_at = Some(now);
                 return cache.version.clone();
             }
         }
@@ -315,9 +336,11 @@ impl EngineController {
         };
 
         let mut cache = self.version_cache.lock().unwrap();
+        cache.configured_path = configured_path;
         cache.path = located;
         cache.mtime = mtime;
         cache.version = ver.clone();
+        cache.checked_at = Some(now);
         cache.initialized = true;
         ver
     }

@@ -81,7 +81,10 @@ fn parse_windows_ps_default_route(output: &str) -> Option<WindowsDefaultRoute> {
         let mut parts = line.split_whitespace();
         let Some(gw) = parts.next() else { continue };
         let Some(idx_str) = parts.next() else { continue };
-        if gw.parse::<std::net::Ipv4Addr>().is_err() {
+        let Ok(gw_ip) = gw.parse::<std::net::Ipv4Addr>() else {
+            continue;
+        };
+        if gw_ip.is_unspecified() || gw_ip.is_loopback() || gw_ip == std::net::Ipv4Addr::new(172, 19, 0, 2) {
             continue;
         }
         let Ok(ifindex) = idx_str.parse::<u32>() else {
@@ -582,8 +585,62 @@ impl Drop for WindowsRouteCleanupGuard {
 }
 
 #[cfg(target_os = "windows")]
+#[allow(dead_code)]
+#[repr(C)]
+struct MibIpForwardRow {
+    dw_forward_dest: u32,
+    dw_forward_mask: u32,
+    dw_forward_policy: u32,
+    dw_forward_next_hop: u32,
+    dw_forward_if_index: u32,
+    dw_forward_type: u32,
+    dw_forward_proto: u32,
+    dw_forward_age: u32,
+    dw_forward_next_hop_as: u32,
+    dw_forward_metric1: u32,
+    dw_forward_metric2: u32,
+    dw_forward_metric3: u32,
+    dw_forward_metric4: u32,
+    dw_forward_metric5: u32,
+}
+
+#[cfg(target_os = "windows")]
+#[link(name = "iphlpapi")]
+extern "system" {
+    fn GetBestRoute(
+        dw_dest_addr: u32,
+        dw_source_addr: u32,
+        p_best_route: *mut MibIpForwardRow,
+    ) -> u32;
+}
+
+#[cfg(target_os = "windows")]
+fn detect_windows_default_route_iphlpapi() -> Option<WindowsDefaultRoute> {
+    // Query the Windows kernel routing table for public IP 1.1.1.1 (exact NIC + NextHop, <0.1ms,
+    // zero PowerShell overhead, immune to Docker/WSL on-link virtual routes).
+    let dst_be = u32::from_ne_bytes([1, 1, 1, 1]);
+    let mut row: MibIpForwardRow = unsafe { std::mem::zeroed() };
+    let rc = unsafe { GetBestRoute(dst_be, 0, &mut row) };
+    if rc != 0 || row.dw_forward_if_index == 0 {
+        return None;
+    }
+    let gw = Ipv4Addr::from(row.dw_forward_next_hop.to_ne_bytes());
+    if gw.is_unspecified() || gw.is_loopback() || gw == Ipv4Addr::new(172, 19, 0, 2) {
+        return None;
+    }
+    Some(WindowsDefaultRoute {
+        gateway: gw.to_string(),
+        ifindex: row.dw_forward_if_index,
+    })
+}
+
+#[cfg(target_os = "windows")]
 fn detect_windows_default_route() -> Result<WindowsDefaultRoute, String> {
     use std::os::windows::process::CommandExt;
+
+    if let Some(route) = detect_windows_default_route_iphlpapi() {
+        return Ok(route);
+    }
 
     if let Ok(out) = std::process::Command::new("powershell")
         .creation_flags(CREATE_NO_WINDOW)
@@ -591,7 +648,7 @@ fn detect_windows_default_route() -> Result<WindowsDefaultRoute, String> {
             "-NoProfile",
             "-NonInteractive",
             "-Command",
-            "Get-NetRoute -DestinationPrefix '0.0.0.0/0' -AddressFamily IPv4 | Sort-Object -Property RouteMetric,InterfaceMetric | Select-Object -First 1 | ForEach-Object { \"$($_.NextHop) $($_.InterfaceIndex)\" }",
+            "Get-NetRoute -DestinationPrefix '0.0.0.0/0' -AddressFamily IPv4 | Where-Object { $_.NextHop -ne '0.0.0.0' -and $_.InterfaceAlias -ne 'NaiveProxyUoT' } | Sort-Object -Property { $_.RouteMetric + $_.InterfaceMetric } | Select-Object -First 1 | ForEach-Object { \"$($_.NextHop) $($_.InterfaceIndex)\" }",
         ])
         .output()
     {
@@ -609,8 +666,12 @@ fn detect_windows_default_route() -> Result<WindowsDefaultRoute, String> {
         .output()
         .map_err(|e| format!("检测 Windows 默认路由失败：{e}"))?;
     let text = String::from_utf8_lossy(&out.stdout);
-    parse_windows_route_print_default(&text)
-        .ok_or_else(|| "未检测到 Windows 默认网关，无法启动 TUN 模式".to_string())
+    let fallback = parse_windows_route_print_default(&text)
+        .ok_or_else(|| "未检测到 Windows 默认网关，无法启动 TUN 模式".to_string())?;
+    if fallback.ifindex == 0 {
+        return Err("未能获取物理网卡接口索引 (ifIndex=0)，为防止 TUN 回环已中止启动".to_string());
+    }
+    Ok(fallback)
 }
 
 #[cfg(target_os = "windows")]

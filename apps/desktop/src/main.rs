@@ -799,9 +799,16 @@ fn main() {
         });
 
         let c = ctrl.clone();
+        // macOS renders live speed directly in the menu bar at 1 Hz; Windows/Linux only
+        // update the hover tooltip so 3s cadence cuts Shell_NotifyIconW IPC by 3x.
+        let tray_tick = if cfg!(target_os = "macos") {
+            Duration::from_millis(1000)
+        } else {
+            Duration::from_millis(3000)
+        };
         tray_timer.start(
             slint::TimerMode::Repeated,
-            Duration::from_millis(1000),
+            tray_tick,
             move || {
                 sync_tray_snapshot(&t, &c);
             },

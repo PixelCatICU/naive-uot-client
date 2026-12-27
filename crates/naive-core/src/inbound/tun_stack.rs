@@ -4,7 +4,7 @@
 use crate::inbound::{relay_tcp, RouterContext, UdpRelayPool, UdpReply};
 use crate::log_buf::LogCategory;
 use crate::socks5::TargetAddr;
-use smoltcp::iface::{Config, Interface, SocketHandle, SocketSet};
+use smoltcp::iface::{Config, Interface, PollResult, SocketHandle, SocketSet};
 use smoltcp::phy::{Device, DeviceCapabilities, Medium, RxToken, TxToken};
 use smoltcp::socket::tcp::{self, State as TcpState};
 use smoltcp::time::{Duration as SmolDuration, Instant as SmolInstant};
@@ -344,7 +344,11 @@ pub async fn run_tun_stack(
             }
         }
 
-        iface.poll(SmolInstant::now(), &mut dev, &mut sockets);
+        for _ in 0..8 {
+            if iface.poll(SmolInstant::now(), &mut dev, &mut sockets) == PollResult::None {
+                break;
+            }
+        }
 
         let mut need_post_poll = false;
         let now = Instant::now();
@@ -470,7 +474,11 @@ pub async fn run_tun_stack(
         }
 
         if need_post_poll {
-            iface.poll(SmolInstant::now(), &mut dev, &mut sockets);
+            for _ in 0..8 {
+                if iface.poll(SmolInstant::now(), &mut dev, &mut sockets) == PollResult::None {
+                    break;
+                }
+            }
         }
 
         while let Some(out_pkt) = dev.tx_queue.pop_front() {
@@ -485,10 +493,13 @@ pub async fn run_tun_stack(
 
         // Event-driven sleep using smoltcp's own `poll_delay`:
         // - Zero wakeups (0.0% CPU) when idle with no active TCP sockets
-        // - Exact TCP timer wakeup (clamped 2ms..1000ms) when retransmits/ACKs are pending
-        // - 5s reaper cadence when active TCP sockets have no pending smoltcp timer
+        // - Never spin below 20ms (backpressured sockets returning 0ms sleep 25ms, never 500 Hz!)
+        // - Active packets always wake in <0.1ms via `tun_in_rx` / `udp_reply_rx` / `tun_wake`
         let poll_wait: Option<Duration> = match iface.poll_delay(SmolInstant::now(), &sockets) {
-            Some(d) => Some(Duration::from_millis(d.total_millis().clamp(2, 1000))),
+            Some(d) => {
+                let ms = d.total_millis();
+                Some(Duration::from_millis(if ms == 0 { 25 } else { ms.clamp(20, 1000) }))
+            }
             None if !tcp_bridges.is_empty() => Some(Duration::from_secs(5)),
             None => None,
         };
@@ -682,11 +693,49 @@ fn inspect_ip_packet(pkt: &[u8]) -> Option<IpPacketInfo<'_>> {
     }
 }
 
+/// Filter out non-routable OS broadcast/multicast/link-local noise (Windows SSDP, mDNS,
+/// LLMNR, NetBIOS, WS-Discovery, IPv6 ff02::*) before spawning Tokio tasks or UoT sessions.
+fn is_routable_tun_dst(ip: IpAddr, port: u16) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            // Always allow virtual TUN DNS (172.19.0.2:53)
+            if v4 == Ipv4Addr::new(172, 19, 0, 2) && port == 53 {
+                return true;
+            }
+            if v4.is_multicast()
+                || v4.is_broadcast()
+                || v4.is_unspecified()
+                || v4.is_loopback()
+                || v4.is_link_local()
+                || v4 == Ipv4Addr::new(172, 19, 0, 3) // TUN /30 broadcast
+                || v4 == Ipv4Addr::new(172, 19, 0, 0) // TUN /30 network
+            {
+                return false;
+            }
+            true
+        }
+        IpAddr::V6(v6) => {
+            if v6 == Ipv6Addr::new(0xfdfe, 0xdcba, 0x9876, 0, 0, 0, 0, 2) && port == 53 {
+                return true;
+            }
+            let seg0 = v6.segments()[0];
+            let is_link_local = (seg0 & 0xffc0) == 0xfe80;
+            if v6.is_multicast() || v6.is_unspecified() || v6.is_loopback() || is_link_local {
+                return false;
+            }
+            true
+        }
+    }
+}
+
 fn classify_l4<'a>(proto: u8, src_ip: IpAddr, dst_ip: IpAddr, l4: &'a [u8]) -> Option<IpPacketInfo<'a>> {
     match proto {
         6 if l4.len() >= 20 => {
             let src_port = u16::from_be_bytes([l4[0], l4[1]]);
             let dst_port = u16::from_be_bytes([l4[2], l4[3]]);
+            if !is_routable_tun_dst(dst_ip, dst_port) {
+                return None;
+            }
             let flags = l4[13];
             if (flags & 0x02) != 0 && (flags & 0x10) == 0 {
                 Some(IpPacketInfo::TcpSyn {
@@ -700,6 +749,9 @@ fn classify_l4<'a>(proto: u8, src_ip: IpAddr, dst_ip: IpAddr, l4: &'a [u8]) -> O
         17 if l4.len() >= 8 => {
             let src_port = u16::from_be_bytes([l4[0], l4[1]]);
             let dst_port = u16::from_be_bytes([l4[2], l4[3]]);
+            if !is_routable_tun_dst(dst_ip, dst_port) {
+                return None;
+            }
             let udp_len = u16::from_be_bytes([l4[4], l4[5]]) as usize;
             if udp_len < 8 || udp_len > l4.len() {
                 return None;
@@ -800,4 +852,30 @@ fn udp_v6_checksum(src: [u8; 16], dst: [u8; 16], udp: &[u8]) -> u16 {
     p.extend_from_slice(udp);
     let ck = internet_checksum(&p);
     if ck == 0 { 0xffff } else { ck }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tun_dst_filter_blocks_multicast_broadcast_link_local_and_allows_virtual_dns() {
+        // Virtual TUN DNS must always pass
+        assert!(is_routable_tun_dst(IpAddr::V4(Ipv4Addr::new(172, 19, 0, 2)), 53));
+        assert!(is_routable_tun_dst(
+            IpAddr::V6(Ipv6Addr::new(0xfdfe, 0xdcba, 0x9876, 0, 0, 0, 0, 2)),
+            53
+        ));
+        // Public unicast passes
+        assert!(is_routable_tun_dst(IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1)), 443));
+        assert!(is_routable_tun_dst("2606:4700:4700::1111".parse().unwrap(), 443));
+        // Windows SSDP / mDNS / LLMNR / NetBIOS / broadcast / link-local must drop
+        assert!(!is_routable_tun_dst(IpAddr::V4(Ipv4Addr::new(224, 0, 0, 251)), 5353));
+        assert!(!is_routable_tun_dst(IpAddr::V4(Ipv4Addr::new(239, 255, 255, 250)), 1900));
+        assert!(!is_routable_tun_dst(IpAddr::V4(Ipv4Addr::new(255, 255, 255, 255)), 67));
+        assert!(!is_routable_tun_dst(IpAddr::V4(Ipv4Addr::new(172, 19, 0, 3)), 137));
+        assert!(!is_routable_tun_dst(IpAddr::V4(Ipv4Addr::new(169, 254, 1, 2)), 5355));
+        assert!(!is_routable_tun_dst("ff02::fb".parse().unwrap(), 5353));
+        assert!(!is_routable_tun_dst("fe80::1".parse().unwrap(), 547));
+    }
 }
