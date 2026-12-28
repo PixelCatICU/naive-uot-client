@@ -37,7 +37,7 @@ pub(crate) fn wire_rule_callbacks(
             let w2 = w.clone();
             let c2 = c.clone();
             r.spawn(async move {
-                let cfg = c2.config();
+                let cfg = c2.effective_config();
                 let res =
                     update_single_rule(&k, &cfg, c2.rules_dir(), c2.is_running_sync(), c2.logs())
                         .await;
@@ -88,7 +88,7 @@ pub(crate) fn wire_rule_callbacks(
             let w2 = w.clone();
             let c2 = c.clone();
             r.spawn(async move {
-                let cfg = c2.config();
+                let cfg = c2.effective_config();
                 let (ok, fail) =
                     update_all_enabled_rules(&cfg, c2.rules_dir(), c2.is_running_sync(), c2.logs())
                         .await;

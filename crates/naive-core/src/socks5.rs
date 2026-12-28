@@ -3,7 +3,7 @@ use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpStream, UdpSocket};
+use tokio::net::{TcpSocket, TcpStream, UdpSocket};
 use tokio::task::JoinSet;
 
 const HAPPY_EYEBALLS_DELAY: Duration = Duration::from_millis(150);
@@ -161,7 +161,8 @@ pub fn bind_socket_outbound(
 }
 
 /// Dial a direct TCP connection with anti-loop socket binding (`SO_MARK` on Linux,
-/// `IP_BOUND_IF`/`IPV6_BOUND_IF` on macOS) applied before connecting.
+/// `IP_BOUND_IF`/`IPV6_BOUND_IF` on macOS, `IP_UNICAST_IF`/`IPV6_UNICAST_IF` on Windows)
+/// applied before connecting via Tokio's native `TcpSocket::connect` state machine.
 pub async fn dial_direct_tcp(
     addr: SocketAddr,
     so_mark: u32,
@@ -183,20 +184,12 @@ pub async fn dial_direct_tcp(
     };
     bind_socket_outbound(&sock, addr.is_ipv6(), so_mark, eff_ifindex)?;
 
-    match sock.connect(&addr.into()) {
-        Ok(()) => {}
-        Err(e) if is_in_progress(&e) => {}
-        Err(e) => return Err(e),
-    }
-
     let std_stream: std::net::TcpStream = sock.into();
-    let stream = TcpStream::from_std(std_stream)?;
-    tokio::time::timeout(timeout, stream.writable())
+    let tcp_sock = TcpSocket::from_std_stream(std_stream);
+    let stream = tokio::time::timeout(timeout, tcp_sock.connect(addr))
         .await
         .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "direct TCP connect timeout"))??;
-    if let Some(err) = stream.take_error()? {
-        return Err(err);
-    }
+    let _ = stream.set_nodelay(true);
     Ok(stream)
 }
 
@@ -375,25 +368,51 @@ where
     }))
 }
 
-#[cfg(unix)]
-fn is_in_progress(e: &io::Error) -> bool {
-    e.raw_os_error() == Some(libc::EINPROGRESS) || e.kind() == io::ErrorKind::WouldBlock
+/// Disable Winsock's `SIO_UDP_CONNRESET` behavior on unconnected UDP sockets so a single remote
+/// ICMP Port Unreachable never causes the next `recv_from` to fail with `WSAECONNRESET (10054)`.
+#[cfg(target_os = "windows")]
+fn disable_udp_connreset(socket: &Socket) {
+    use std::os::windows::io::{AsRawSocket, RawSocket};
+
+    #[link(name = "ws2_32")]
+    extern "system" {
+        fn WSAIoctl(
+            s: RawSocket,
+            dw_io_control_code: u32,
+            lpv_in_buffer: *const u8,
+            cb_in_buffer: u32,
+            lpv_out_buffer: *mut u8,
+            cb_out_buffer: u32,
+            lpcb_bytes_returned: *mut u32,
+            lp_overlapped: *mut std::ffi::c_void,
+            lp_completion_routine: *mut std::ffi::c_void,
+        ) -> i32;
+    }
+
+    const SIO_UDP_CONNRESET: u32 = 0x9800_000C;
+    let enable: u32 = 0;
+    let mut bytes_returned: u32 = 0;
+    unsafe {
+        let _ = WSAIoctl(
+            socket.as_raw_socket(),
+            SIO_UDP_CONNRESET,
+            (&enable as *const u32).cast::<u8>(),
+            std::mem::size_of::<u32>() as u32,
+            std::ptr::null_mut(),
+            0,
+            &mut bytes_returned,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        );
+    }
 }
 
-#[cfg(windows)]
-fn is_in_progress(e: &io::Error) -> bool {
-    // WSAEWOULDBLOCK (10035) or WSAEINPROGRESS (10036)
-    e.kind() == io::ErrorKind::WouldBlock
-        || matches!(e.raw_os_error(), Some(10035) | Some(10036))
-}
-
-#[cfg(not(any(unix, windows)))]
-fn is_in_progress(e: &io::Error) -> bool {
-    e.kind() == io::ErrorKind::WouldBlock
-}
+#[cfg(not(target_os = "windows"))]
+fn disable_udp_connreset(_socket: &Socket) {}
 
 /// Create a direct outbound UDP socket with anti-loop socket binding (`SO_MARK` on Linux,
-/// `IP_BOUND_IF`/`IPV6_BOUND_IF` on macOS) applied before binding.
+/// `IP_BOUND_IF`/`IPV6_BOUND_IF` on macOS, `IP_UNICAST_IF`/`IPV6_UNICAST_IF` on Windows)
+/// applied before binding.
 pub fn bind_direct_udp(
     is_v6: bool,
     so_mark: u32,
@@ -406,6 +425,7 @@ pub fn bind_direct_udp(
     };
     let sock = Socket::new(domain, Type::DGRAM, Some(Protocol::UDP))?;
     sock.set_nonblocking(true)?;
+    disable_udp_connreset(&sock);
     bind_socket_outbound(&sock, is_v6, so_mark, outbound_ifindex)?;
     sock.bind(&bind_addr.into())?;
     let std_udp: std::net::UdpSocket = sock.into();

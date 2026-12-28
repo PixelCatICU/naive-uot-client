@@ -8,15 +8,15 @@ use super::scm_rights::{
 };
 #[cfg(target_os = "linux")]
 use super::{
-    format_bypass_csv, install_helper_signal_handlers, is_routable_bypass_v4, poll_fd,
-    run_helper_control_loop, set_cloexec, set_nonblocking, validate_tun_helper_args,
-    write_helper_reply, write_nonblocking, DesktopTunGuard, DesktopTunHandle, DesktopTunOpen,
-    OwnedTunFd, TUN_MTU_MAX, TUN_MTU_MIN,
+    format_bypass_csv, install_helper_signal_handlers, is_routable_bypass_v4,
+    is_routable_bypass_v6, poll_fd, run_helper_control_loop, set_cloexec, set_nonblocking,
+    validate_tun_helper_args, write_helper_reply, write_nonblocking, DesktopTunGuard,
+    DesktopTunHandle, DesktopTunOpen, OwnedTunFd, TUN_MTU_MAX, TUN_MTU_MIN,
 };
 #[cfg(target_os = "linux")]
 use std::collections::HashSet;
 #[cfg(target_os = "linux")]
-use std::net::{IpAddr, Ipv4Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 #[cfg(target_os = "linux")]
 use std::os::fd::AsRawFd;
 #[cfg(target_os = "linux")]
@@ -86,6 +86,7 @@ fn parse_linux_default_route(output: &str) -> Option<LinuxDefaultRoute> {
 
 #[cfg(target_os = "linux")]
 struct LinuxBypassRoute {
+    is_v6: bool,
     cidr: String,
     gateway: Option<String>,
     interface: String,
@@ -95,27 +96,43 @@ struct LinuxBypassRoute {
 pub(super) struct LinuxRouteCleanupGuard {
     tun_ifname: String,
     default_route: Option<LinuxDefaultRoute>,
+    default_route_v6: Option<LinuxDefaultRoute>,
     bypass_routes: Vec<LinuxBypassRoute>,
     added_host_v4: HashSet<Ipv4Addr>,
+    added_host_v6: HashSet<Ipv6Addr>,
     fakeip_route_added: bool,
     table_default_added: bool,
     suppress_rule_added: bool,
     fwmark_rule_added: bool,
+    fakeip6_route_added: bool,
+    table6_gua_added: bool,
+    suppress6_rule_added: bool,
+    fwmark6_rule_added: bool,
     cleaned: bool,
 }
 
 #[cfg(target_os = "linux")]
 impl LinuxRouteCleanupGuard {
-    fn new(tun_ifname: String, default_route: Option<LinuxDefaultRoute>) -> Self {
+    fn new(
+        tun_ifname: String,
+        default_route: Option<LinuxDefaultRoute>,
+        default_route_v6: Option<LinuxDefaultRoute>,
+    ) -> Self {
         Self {
             tun_ifname,
             default_route,
+            default_route_v6,
             bypass_routes: Vec::new(),
             added_host_v4: HashSet::new(),
+            added_host_v6: HashSet::new(),
             fakeip_route_added: false,
             table_default_added: false,
             suppress_rule_added: false,
             fwmark_rule_added: false,
+            fakeip6_route_added: false,
+            table6_gua_added: false,
+            suppress6_rule_added: false,
+            fwmark6_rule_added: false,
             cleaned: false,
         }
     }
@@ -124,44 +141,79 @@ impl LinuxRouteCleanupGuard {
         if self.cleaned {
             return Err("Linux TUN 路由已清理，无法增量添加绕过路由".to_string());
         }
-        let Some(def) = self.default_route.clone() else {
-            return Ok(());
-        };
+        let v6_only = !ips.is_empty() && ips.iter().all(IpAddr::is_ipv6);
         for ip in ips {
-            let IpAddr::V4(v4) = *ip else {
-                continue;
-            };
-            if !is_routable_bypass_v4(v4) || self.added_host_v4.contains(&v4) {
-                continue;
-            }
-            let cidr = format!("{v4}/32");
-            let mut cmd = std::process::Command::new("ip");
-            cmd.args(["route", "replace", &cidr]);
-            if let Some(ref gw) = def.gateway {
-                cmd.args(["via", gw]);
-            }
-            cmd.args(["dev", &def.interface, "table", LINUX_TUN_TABLE]);
-            let output = cmd
-                .output()
-                .map_err(|e| format!("执行 ip route replace {cidr} 失败：{e}"))?;
-            if output.status.success() {
-                self.added_host_v4.insert(v4);
-                self.bypass_routes.push(LinuxBypassRoute {
-                    cidr,
-                    gateway: def.gateway.clone(),
-                    interface: def.interface.clone(),
-                });
-            } else {
-                let stderr = String::from_utf8_lossy(&output.stderr);
-                let detail = stderr.trim();
-                return Err(if detail.is_empty() {
-                    format!(
-                        "添加 Linux 绕过路由 {cidr} 失败（退出码 {:?}）",
-                        output.status.code()
-                    )
-                } else {
-                    format!("添加 Linux 绕过路由 {cidr} 失败：{detail}")
-                });
+            match *ip {
+                IpAddr::V4(v4) => {
+                    let Some(ref def) = self.default_route else {
+                        continue;
+                    };
+                    if !is_routable_bypass_v4(v4) || self.added_host_v4.contains(&v4) {
+                        continue;
+                    }
+                    let cidr = format!("{v4}/32");
+                    let mut cmd = std::process::Command::new("ip");
+                    cmd.args(["route", "replace", &cidr]);
+                    if let Some(ref gw) = def.gateway {
+                        cmd.args(["via", gw]);
+                    }
+                    cmd.args(["dev", &def.interface, "table", LINUX_TUN_TABLE]);
+                    let output = cmd
+                        .output()
+                        .map_err(|e| format!("执行 ip route replace {cidr} 失败：{e}"))?;
+                    if output.status.success() {
+                        self.added_host_v4.insert(v4);
+                        self.bypass_routes.push(LinuxBypassRoute {
+                            is_v6: false,
+                            cidr,
+                            gateway: def.gateway.clone(),
+                            interface: def.interface.clone(),
+                        });
+                    } else {
+                        let stderr = String::from_utf8_lossy(&output.stderr);
+                        let detail = stderr.trim();
+                        return Err(if detail.is_empty() {
+                            format!(
+                                "添加 Linux 绕过路由 {cidr} 失败（退出码 {:?}）",
+                                output.status.code()
+                            )
+                        } else {
+                            format!("添加 Linux 绕过路由 {cidr} 失败：{detail}")
+                        });
+                    }
+                }
+                IpAddr::V6(v6) => {
+                    let Some(ref def6) = self.default_route_v6 else {
+                        continue;
+                    };
+                    if !is_routable_bypass_v6(v6) || self.added_host_v6.contains(&v6) {
+                        continue;
+                    }
+                    let cidr = format!("{v6}/128");
+                    let mut cmd = std::process::Command::new("ip");
+                    cmd.args(["-6", "route", "replace", &cidr]);
+                    if let Some(ref gw) = def6.gateway {
+                        cmd.args(["via", gw]);
+                    }
+                    cmd.args(["dev", &def6.interface, "table", LINUX_TUN_TABLE]);
+                    if let Ok(output) = cmd.output() {
+                        if output.status.success() {
+                            self.added_host_v6.insert(v6);
+                            self.bypass_routes.push(LinuxBypassRoute {
+                                is_v6: true,
+                                cidr,
+                                gateway: def6.gateway.clone(),
+                                interface: def6.interface.clone(),
+                            });
+                        } else if v6_only {
+                            let stderr = String::from_utf8_lossy(&output.stderr);
+                            return Err(format!(
+                                "添加 Linux IPv6 绕过路由 {cidr} 失败：{}",
+                                stderr.trim()
+                            ));
+                        }
+                    }
+                }
             }
         }
         Ok(())
@@ -173,6 +225,56 @@ impl LinuxRouteCleanupGuard {
         }
         self.cleaned = true;
 
+        if self.fwmark6_rule_added {
+            let _ = std::process::Command::new("ip")
+                .args([
+                    "-6",
+                    "rule",
+                    "del",
+                    "not",
+                    "fwmark",
+                    "0x100/0x100",
+                    "table",
+                    LINUX_TUN_TABLE,
+                    "pref",
+                    "1010",
+                ])
+                .status();
+        }
+        if self.suppress6_rule_added {
+            let _ = std::process::Command::new("ip")
+                .args([
+                    "-6",
+                    "rule",
+                    "del",
+                    "lookup",
+                    "main",
+                    "suppress_prefixlength",
+                    "0",
+                    "pref",
+                    "1000",
+                ])
+                .status();
+        }
+        if self.table6_gua_added {
+            let _ = std::process::Command::new("ip")
+                .args([
+                    "-6",
+                    "route",
+                    "del",
+                    "2000::/3",
+                    "dev",
+                    &self.tun_ifname,
+                    "table",
+                    LINUX_TUN_TABLE,
+                ])
+                .status();
+        }
+        if self.fakeip6_route_added {
+            let _ = std::process::Command::new("ip")
+                .args(["-6", "route", "del", "fc00::/18", "dev", &self.tun_ifname])
+                .status();
+        }
         if self.fwmark_rule_added {
             let _ = std::process::Command::new("ip")
                 .args([
@@ -222,6 +324,9 @@ impl LinuxRouteCleanupGuard {
         }
         for r in self.bypass_routes.iter().rev() {
             let mut cmd = std::process::Command::new("ip");
+            if r.is_v6 {
+                cmd.arg("-6");
+            }
             cmd.args(["route", "del", &r.cidr]);
             if let Some(ref gw) = r.gateway {
                 cmd.args(["via", gw]);
@@ -253,6 +358,16 @@ fn detect_linux_default_route() -> Option<LinuxDefaultRoute> {
 }
 
 #[cfg(target_os = "linux")]
+fn detect_linux_default_route_v6() -> Option<LinuxDefaultRoute> {
+    let out = std::process::Command::new("ip")
+        .args(["-6", "route", "show", "default"])
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    parse_linux_default_route(&text).filter(|r| r.interface != "naive0")
+}
+
+#[cfg(target_os = "linux")]
 struct LinuxTunSetup {
     raw_fd: libc::c_int,
     orig_iface: String,
@@ -279,6 +394,19 @@ fn setup_linux_tun_and_routes(
     }
 
     let default_route = detect_linux_default_route();
+    if let Some(ref def) = default_route {
+        if def.interface.starts_with("tun")
+            || def.interface.starts_with("tap")
+            || def.interface.starts_with("utun")
+            || def.interface == "naive0"
+        {
+            return Err(format!(
+                "检测到其他 VPN / TUN 虚拟网卡（{}）正在接管系统路由；请先关闭其他 VPN 再开启 TUN 模式，或改用「系统代理模式」",
+                def.interface
+            ));
+        }
+    }
+    let default_route_v6 = detect_linux_default_route_v6();
     let orig_iface = default_route
         .as_ref()
         .map(|r| r.interface.clone())
@@ -332,7 +460,7 @@ fn setup_linux_tun_and_routes(
         .args(["-6", "addr", "replace", "fdfe:dcba:9876::1/126", "dev", &ifname])
         .status();
 
-    let mut cleanup = LinuxRouteCleanupGuard::new(ifname.clone(), default_route);
+    let mut cleanup = LinuxRouteCleanupGuard::new(ifname.clone(), default_route, default_route_v6);
 
     // 1. Bypass host routes FIRST directly inside table 100 (so processes like `naive`
     //    without SO_MARK=0x100 match specific /32 physical routes before `default dev naive0`).
@@ -409,6 +537,71 @@ fn setup_linux_tun_and_routes(
         return Err("添加 Linux fwmark 0x100 防环路策略规则失败".to_string());
     }
     cleanup.fwmark_rule_added = true;
+
+    // 3. Best-effort IPv6 Global Unicast (`2000::/3`) + FakeIPv6 (`fc00::/18`) policy routing in table 100
+    //    so dual-stack Linux networks never leak real ISP IPv6 while preserving `fe80::/10` LAN NDP.
+    if std::process::Command::new("ip")
+        .args(["-6", "route", "replace", "fc00::/18", "dev", &ifname])
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+    {
+        cleanup.fakeip6_route_added = true;
+    }
+    if std::process::Command::new("ip")
+        .args([
+            "-6",
+            "route",
+            "replace",
+            "2000::/3",
+            "dev",
+            &ifname,
+            "table",
+            LINUX_TUN_TABLE,
+        ])
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+    {
+        cleanup.table6_gua_added = true;
+        if std::process::Command::new("ip")
+            .args([
+                "-6",
+                "rule",
+                "add",
+                "lookup",
+                "main",
+                "suppress_prefixlength",
+                "0",
+                "pref",
+                "1000",
+            ])
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+        {
+            cleanup.suppress6_rule_added = true;
+        }
+        if std::process::Command::new("ip")
+            .args([
+                "-6",
+                "rule",
+                "add",
+                "not",
+                "fwmark",
+                "0x100/0x100",
+                "table",
+                LINUX_TUN_TABLE,
+                "pref",
+                "1010",
+            ])
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+        {
+            cleanup.fwmark6_rule_added = true;
+        }
+    }
 
     Ok(LinuxTunSetup {
         raw_fd,

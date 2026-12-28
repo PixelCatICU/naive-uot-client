@@ -76,15 +76,17 @@ impl DesktopTunGuard {
     /// Incrementally install bypass host routes for newly activated node IPs without
     /// tearing down the active TUN interface or re-prompting for elevation.
     pub fn add_bypass_ips(&self, ips: &[IpAddr]) -> Result<(), String> {
-        let mut routable_v4: Vec<IpAddr> = Vec::new();
+        let mut routable_ips: Vec<IpAddr> = Vec::new();
         for ip in ips {
-            if let IpAddr::V4(v4) = *ip {
-                if is_routable_bypass_v4(v4) && !routable_v4.contains(ip) {
-                    routable_v4.push(*ip);
-                }
+            let ok = match *ip {
+                IpAddr::V4(v4) => is_routable_bypass_v4(v4),
+                IpAddr::V6(v6) => is_routable_bypass_v6(v6),
+            };
+            if ok && !routable_ips.contains(ip) {
+                routable_ips.push(*ip);
             }
         }
-        if routable_v4.is_empty() {
+        if routable_ips.is_empty() {
             return Ok(());
         }
 
@@ -92,14 +94,14 @@ impl DesktopTunGuard {
         {
             if let Some(ref cleanup) = self.direct_cleanup {
                 let mut guard = cleanup.lock().unwrap();
-                return guard.add_bypass_ips(&routable_v4);
+                return guard.add_bypass_ips(&routable_ips);
             }
             let mut ctrl_guard = self.helper_ctrl.lock().unwrap();
             let Some(ref mut stream) = *ctrl_guard else {
                 return Err("TUN 提权助手控制通道已断开，无法更新绕过路由".to_string());
             };
             use std::io::Write;
-            for chunk in routable_v4.chunks(256) {
+            for chunk in routable_ips.chunks(256) {
                 let csv = format_bypass_csv(chunk);
                 let cmd = format!("B {csv}\n");
                 let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
@@ -133,7 +135,7 @@ impl DesktopTunGuard {
         {
             if let Some(ref cleanup) = self.direct_cleanup {
                 let mut guard = cleanup.lock().unwrap();
-                return guard.add_bypass_ips(&routable_v4);
+                return guard.add_bypass_ips(&routable_ips);
             }
             Ok(())
         }
@@ -377,13 +379,20 @@ fn format_bypass_csv(bypass_ips: &[IpAddr]) -> String {
         .join(",")
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows", test))]
 fn is_routable_bypass_v4(ip: std::net::Ipv4Addr) -> bool {
     !ip.is_loopback()
         && !ip.is_unspecified()
         && !ip.is_multicast()
         && !ip.is_link_local()
         && !ip.is_broadcast()
+}
+
+/// Returns true for IANA Global Unicast IPv6 addresses (`2000::/3`), excluding loopback (`::1`),
+/// unspecified (`::`), link-local (`fe80::/10`), ULA/FakeIPv6 (`fc00::/7`), and multicast (`ff00::/8`).
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows", test))]
+fn is_routable_bypass_v6(ip: std::net::Ipv6Addr) -> bool {
+    (ip.segments()[0] & 0xe000) == 0x2000
 }
 
 // =============================================================================
@@ -775,19 +784,21 @@ mod tests {
             direct_cleanup: None,
         };
 
-        // Non-routable / IPv6-only should be a clean no-op without failing.
+        // Non-routable loopback / link-local / ULA should be a clean no-op without contacting helper.
         guard
             .add_bypass_ips(&[
                 IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)),
-                IpAddr::V6("2400:3200::1".parse::<Ipv6Addr>().unwrap()),
+                IpAddr::V6("fe80::1".parse::<Ipv6Addr>().unwrap()),
+                IpAddr::V6("fc00::1234".parse::<Ipv6Addr>().unwrap()),
             ])
             .expect("non-routable bypass is no-op");
 
-        // Routable IPv4 should be sent over the control socket and acknowledged with OK\n.
+        // Routable IPv4 and Global Unicast IPv6 (`2000::/3`) should be sent over the control socket.
         guard
             .add_bypass_ips(&[
                 IpAddr::V4(Ipv4Addr::new(1, 2, 3, 4)),
                 IpAddr::V4(Ipv4Addr::new(8, 8, 4, 4)),
+                IpAddr::V6("2400:3200::1".parse::<Ipv6Addr>().unwrap()),
                 IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)),
             ])
             .expect("add_bypass_ips over helper socket");
@@ -803,6 +814,7 @@ mod tests {
             vec![
                 IpAddr::V4(Ipv4Addr::new(1, 2, 3, 4)),
                 IpAddr::V4(Ipv4Addr::new(8, 8, 4, 4)),
+                IpAddr::V6("2400:3200::1".parse::<Ipv6Addr>().unwrap()),
             ]
         );
     }

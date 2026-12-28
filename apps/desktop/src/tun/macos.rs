@@ -10,15 +10,15 @@ use super::scm_rights::{
 };
 #[cfg(target_os = "macos")]
 use super::{
-    format_bypass_csv, install_helper_signal_handlers, is_routable_bypass_v4, poll_fd,
-    run_helper_control_loop, set_cloexec, set_nonblocking, validate_tun_helper_args,
-    write_helper_reply, write_nonblocking, DesktopTunGuard, DesktopTunHandle, DesktopTunOpen,
-    OwnedTunFd, TUN_MTU_MAX, TUN_MTU_MIN,
+    format_bypass_csv, install_helper_signal_handlers, is_routable_bypass_v4,
+    is_routable_bypass_v6, poll_fd, run_helper_control_loop, set_cloexec, set_nonblocking,
+    validate_tun_helper_args, write_helper_reply, write_nonblocking, DesktopTunGuard,
+    DesktopTunHandle, DesktopTunOpen, OwnedTunFd, TUN_MTU_MAX, TUN_MTU_MIN,
 };
 #[cfg(target_os = "macos")]
 use std::collections::HashSet;
 #[cfg(target_os = "macos")]
-use std::net::Ipv4Addr;
+use std::net::{Ipv4Addr, Ipv6Addr};
 #[cfg(target_os = "macos")]
 use std::os::fd::AsRawFd;
 #[cfg(target_os = "macos")]
@@ -67,6 +67,13 @@ fn parse_macos_default_route(output: &str) -> Option<MacosDefaultRoute> {
     })
 }
 
+fn is_conflicting_macos_vpn_iface(iface: &str) -> bool {
+    iface.starts_with("utun")
+        || iface.starts_with("ipsec")
+        || iface.starts_with("tun")
+        || iface.starts_with("tap")
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum MacosSavedDns {
     Empty,
@@ -81,11 +88,16 @@ fn parse_macos_dns_servers(output: &str) -> MacosSavedDns {
     let servers: Vec<String> = trimmed
         .lines()
         .map(str::trim)
-        .filter(|line| !line.is_empty() && line.parse::<IpAddr>().is_ok())
+        .filter(|line| {
+            !line.is_empty()
+                && line.parse::<IpAddr>().is_ok()
+                && *line != "172.19.0.2"
+                && !line.eq_ignore_ascii_case("fdfe:dcba:9876::2")
+        })
         .map(ToString::to_string)
         .collect();
     // Guard against restoring our own stale TUN DNS IP after a sudden crash/power loss.
-    if servers.is_empty() || servers.iter().all(|s| s == "172.19.0.2") {
+    if servers.is_empty() {
         MacosSavedDns::Empty
     } else {
         MacosSavedDns::Servers(servers)
@@ -122,6 +134,7 @@ fn parse_macos_service_for_device(output: &str, device: &str) -> Option<String> 
 #[cfg(target_os = "macos")]
 enum MacosAddedRoute {
     HostV4(String),
+    HostV6(String),
     NetV4(String),
     NetV6(String),
 }
@@ -130,9 +143,11 @@ enum MacosAddedRoute {
 pub(super) struct MacosRouteCleanupGuard {
     utun_ifname: String,
     orig_gateway_v4: Option<String>,
+    orig_gateway_v6: Option<String>,
     orig_iface: String,
     added_routes: Vec<MacosAddedRoute>,
     added_host_v4: HashSet<Ipv4Addr>,
+    added_host_v6: HashSet<Ipv6Addr>,
     service_name: Option<String>,
     saved_dns: MacosSavedDns,
     dns_modified: bool,
@@ -144,6 +159,7 @@ impl MacosRouteCleanupGuard {
     fn new(
         utun_ifname: String,
         orig_gateway_v4: Option<String>,
+        orig_gateway_v6: Option<String>,
         orig_iface: String,
         service_name: Option<String>,
         saved_dns: MacosSavedDns,
@@ -151,9 +167,11 @@ impl MacosRouteCleanupGuard {
         Self {
             utun_ifname,
             orig_gateway_v4,
+            orig_gateway_v6,
             orig_iface,
             added_routes: Vec::new(),
             added_host_v4: HashSet::new(),
+            added_host_v6: HashSet::new(),
             service_name,
             saved_dns,
             dns_modified: false,
@@ -165,39 +183,71 @@ impl MacosRouteCleanupGuard {
         if self.cleaned {
             return Err("macOS TUN 路由已清理，无法增量添加绕过路由".to_string());
         }
+        let v6_only = !ips.is_empty() && ips.iter().all(IpAddr::is_ipv6);
         for ip in ips {
-            let IpAddr::V4(v4) = *ip else {
-                continue;
-            };
-            if !is_routable_bypass_v4(v4) || self.added_host_v4.contains(&v4) {
-                continue;
-            }
-            let ip_str = v4.to_string();
-            let output = if let Some(ref gw) = self.orig_gateway_v4 {
-                std::process::Command::new("route")
-                    .args(["-n", "add", "-host", &ip_str, gw])
-                    .output()
-            } else {
-                std::process::Command::new("route")
-                    .args(["-n", "add", "-host", &ip_str, "-interface", &self.orig_iface])
-                    .output()
-            }
-            .map_err(|e| format!("执行 route -n add -host {ip_str} 失败：{e}"))?;
-
-            if output.status.success() {
-                self.added_host_v4.insert(v4);
-                self.added_routes.push(MacosAddedRoute::HostV4(ip_str));
-            } else {
-                let stderr = String::from_utf8_lossy(&output.stderr);
-                if stderr.contains("File exists") {
-                    self.added_host_v4.insert(v4);
-                } else {
-                    let detail = stderr.trim();
-                    return Err(if detail.is_empty() {
-                        format!("添加 macOS 绕过路由 {ip_str} 失败（退出码 {:?}）", output.status.code())
+            match *ip {
+                IpAddr::V4(v4) => {
+                    if !is_routable_bypass_v4(v4) || self.added_host_v4.contains(&v4) {
+                        continue;
+                    }
+                    let ip_str = v4.to_string();
+                    let output = if let Some(ref gw) = self.orig_gateway_v4 {
+                        std::process::Command::new("route")
+                            .args(["-n", "add", "-host", &ip_str, gw])
+                            .output()
                     } else {
-                        format!("添加 macOS 绕过路由 {ip_str} 失败：{detail}")
-                    });
+                        std::process::Command::new("route")
+                            .args(["-n", "add", "-host", &ip_str, "-interface", &self.orig_iface])
+                            .output()
+                    }
+                    .map_err(|e| format!("执行 route -n add -host {ip_str} 失败：{e}"))?;
+
+                    if output.status.success() {
+                        self.added_host_v4.insert(v4);
+                        self.added_routes.push(MacosAddedRoute::HostV4(ip_str));
+                    } else {
+                        let stderr = String::from_utf8_lossy(&output.stderr);
+                        if stderr.contains("File exists") {
+                            self.added_host_v4.insert(v4);
+                        } else {
+                            let detail = stderr.trim();
+                            return Err(if detail.is_empty() {
+                                format!(
+                                    "添加 macOS 绕过路由 {ip_str} 失败（退出码 {:?}）",
+                                    output.status.code()
+                                )
+                            } else {
+                                format!("添加 macOS 绕过路由 {ip_str} 失败：{detail}")
+                            });
+                        }
+                    }
+                }
+                IpAddr::V6(v6) => {
+                    if !is_routable_bypass_v6(v6) || self.added_host_v6.contains(&v6) {
+                        continue;
+                    }
+                    let Some(ref gw6) = self.orig_gateway_v6 else {
+                        // Host has no physical IPv6 default router; never install on-link `-interface` IPv6 host route.
+                        continue;
+                    };
+                    let ip_str = v6.to_string();
+                    if let Ok(output) = std::process::Command::new("route")
+                        .args(["-n", "add", "-inet6", "-host", &ip_str, gw6])
+                        .output()
+                    {
+                        if output.status.success() {
+                            self.added_host_v6.insert(v6);
+                            self.added_routes.push(MacosAddedRoute::HostV6(ip_str));
+                        } else if String::from_utf8_lossy(&output.stderr).contains("File exists") {
+                            self.added_host_v6.insert(v6);
+                        } else if v6_only {
+                            let stderr = String::from_utf8_lossy(&output.stderr);
+                            return Err(format!(
+                                "添加 macOS IPv6 绕过路由 {ip_str} 失败：{}",
+                                stderr.trim()
+                            ));
+                        }
+                    }
                 }
             }
         }
@@ -260,6 +310,11 @@ impl MacosRouteCleanupGuard {
                         .args(["-n", "delete", "-host", ip])
                         .status();
                 }
+                MacosAddedRoute::HostV6(ip) => {
+                    let _ = std::process::Command::new("route")
+                        .args(["-n", "delete", "-inet6", "-host", ip])
+                        .status();
+                }
             }
         }
     }
@@ -279,8 +334,29 @@ fn detect_macos_default_route() -> Result<MacosDefaultRoute, String> {
         .output()
         .map_err(|e| format!("执行 route -n get default 失败：{e}"))?;
     let text = String::from_utf8_lossy(&out.stdout);
-    parse_macos_default_route(&text)
-        .ok_or_else(|| "未检测到 macOS 默认路由（请确认网络已连接）".to_string())
+    let route = parse_macos_default_route(&text)
+        .ok_or_else(|| "未检测到 macOS 默认路由（请确认网络已连接）".to_string())?;
+    if is_conflicting_macos_vpn_iface(&route.interface) {
+        return Err(format!(
+            "检测到其他 VPN / TUN 虚拟网卡（{}，如 Shadowrocket / Clash）正在接管系统路由；请先关闭其他 VPN 再开启 TUN 模式，或切换为「系统代理 (免提权)」模式",
+            route.interface
+        ));
+    }
+    Ok(route)
+}
+
+#[cfg(target_os = "macos")]
+fn detect_macos_default_gateway_v6() -> Option<String> {
+    let out = std::process::Command::new("route")
+        .args(["-n", "get", "-inet6", "default"])
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let parsed = parse_macos_default_route(&text)?;
+    if is_conflicting_macos_vpn_iface(&parsed.interface) {
+        return None;
+    }
+    parsed.gateway.filter(|g| !g.is_empty() && !g.starts_with("link#"))
 }
 
 #[cfg(target_os = "macos")]
@@ -346,8 +422,9 @@ fn setup_macos_tun_and_routes(
         sc_reserved: [u32; 5],
     }
 
-    // 1. Capture current default route, network service, and DNS before modifying anything.
+    // 1. Capture current default IPv4/IPv6 routes, network service, and DNS before modifying anything.
     let default_route = detect_macos_default_route()?;
+    let gw_v6 = detect_macos_default_gateway_v6();
     let service_name = detect_macos_service_for_device(&default_route.interface);
     let saved_dns = service_name
         .as_deref()
@@ -462,21 +539,19 @@ fn setup_macos_tun_and_routes(
     let mut cleanup = MacosRouteCleanupGuard::new(
         ifname.clone(),
         gw_v4,
+        gw_v6,
         default_route.interface.clone(),
         service_name.clone(),
         saved_dns,
     );
 
-    // 5a. IPv4 host bypass routes FIRST (strict anti-loop ordering).
-    // Note: Global IPv6 is NOT hijacked into utunN (only FakeIP `fc00::/18` is routed to utunN),
-    // so we intentionally do NOT install `-inet6 -host ... -interface` routes that would mark
-    // remote IPv6 endpoints on-link and blackhole them via NDP.
+    // 5a. Host bypass routes FIRST (strict anti-loop ordering for both IPv4 and physical-gateway IPv6).
     if let Err(e) = cleanup.add_bypass_ips(bypass_ips) {
         unsafe { libc::close(raw_fd) };
         return Err(e);
     }
 
-    // 5b. Split-default IPv4 routes + FakeIP route + best-effort IPv6 FakeIP route.
+    // 5b. Split-default IPv4 routes + FakeIPv4 route + Global Unicast IPv6 (`2000::/3`) + FakeIPv6 (`fc00::/18`).
     for cidr in ["0.0.0.0/1", "128.0.0.0/1"] {
         let ok = std::process::Command::new("route")
             .args(["-n", "add", "-net", cidr, "-interface", &ifname])
@@ -502,32 +577,31 @@ fn setup_macos_tun_and_routes(
             .added_routes
             .push(MacosAddedRoute::NetV4("198.18.0.0/15".to_string()));
     }
-    if std::process::Command::new("route")
-        .args([
-            "-n",
-            "add",
-            "-inet6",
-            "-net",
-            "fc00::/18",
-            "-interface",
-            &ifname,
-        ])
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
-    {
-        cleanup
-            .added_routes
-            .push(MacosAddedRoute::NetV6("fc00::/18".to_string()));
-    }
-
-    // 5c. Point macOS system DNS for the active network service to the TUN FakeDNS listener.
-    if let Some(ref svc) = service_name {
-        let ok = std::process::Command::new("networksetup")
-            .args(["-setdnsservers", svc, "172.19.0.2"])
+    for cidr6 in ["2000::/3", "fc00::/18"] {
+        if std::process::Command::new("route")
+            .args(["-n", "add", "-inet6", "-net", cidr6, "-interface", &ifname])
             .status()
             .map(|s| s.success())
-            .unwrap_or(false);
+            .unwrap_or(false)
+        {
+            cleanup
+                .added_routes
+                .push(MacosAddedRoute::NetV6(cidr6.to_string()));
+        }
+    }
+
+    // 5c. Point macOS system DNS (IPv4 + IPv6) for the active network service to the TUN Split-DNS listener.
+    if let Some(ref svc) = service_name {
+        let ok = std::process::Command::new("networksetup")
+            .args(["-setdnsservers", svc, "172.19.0.2", "fdfe:dcba:9876::2"])
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+            || std::process::Command::new("networksetup")
+                .args(["-setdnsservers", svc, "172.19.0.2"])
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false);
         if ok {
             cleanup.dns_modified = true;
         } else {
@@ -817,9 +891,13 @@ mod tests {
         );
         assert_eq!(parse_macos_dns_servers("   \n"), MacosSavedDns::Empty);
         assert_eq!(
-            parse_macos_dns_servers("172.19.0.2\n"),
+            parse_macos_dns_servers("172.19.0.2\nfdfe:dcba:9876::2\n"),
             MacosSavedDns::Empty
         );
+        assert!(is_conflicting_macos_vpn_iface("utun4"));
+        assert!(is_conflicting_macos_vpn_iface("ipsec0"));
+        assert!(!is_conflicting_macos_vpn_iface("en0"));
+        assert!(!is_conflicting_macos_vpn_iface("ppp0"));
         assert_eq!(
             parse_macos_dns_servers("223.5.5.5\n119.29.29.29\n2400:3200::1\n"),
             MacosSavedDns::Servers(vec![

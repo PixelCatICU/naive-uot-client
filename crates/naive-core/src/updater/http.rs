@@ -61,9 +61,11 @@ pub(super) async fn fetch_bytes_with_timeout(
         }
     }
 
-    // 2. Try configured GitHub mirror first (if set), then fall back to direct URL
+    // 2. Try configured GitHub mirror first (if set), then fall back to direct URL (explicitly
+    // bypassing any OS/env HTTP_PROXY so fallback never loops through a broken local proxy).
     let mirror_url = apply_github_mirror(url, &cfg.update.github_proxy);
     let client = reqwest::Client::builder()
+        .no_proxy()
         .user_agent("naive-uot-client/1.0")
         .timeout(timeout)
         .build()

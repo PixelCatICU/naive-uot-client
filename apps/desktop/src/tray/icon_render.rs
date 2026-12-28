@@ -326,13 +326,13 @@ mod tests {
 
         let mut stopped_alpha_sum: u64 = 0;
         let mut running_alpha_sum: u64 = 0;
-        for chunk in stopped.chunks_exact(4) {
+        for chunk in stopped.as_chunks::<4>().0 {
             assert_eq!(chunk[0], 0, "template R must be 0");
             assert_eq!(chunk[1], 0, "template G must be 0");
             assert_eq!(chunk[2], 0, "template B must be 0");
             stopped_alpha_sum += u64::from(chunk[3]);
         }
-        for chunk in running.chunks_exact(4) {
+        for chunk in running.as_chunks::<4>().0 {
             assert_eq!(chunk[0], 0, "template R must be 0");
             assert_eq!(chunk[1], 0, "template G must be 0");
             assert_eq!(chunk[2], 0, "template B must be 0");
@@ -353,7 +353,7 @@ mod tests {
 
         // Verify zero blue-dominant pixels in either state (matte obsidian + white + emerald only)
         for (label, buf) in [("stopped", &stopped), ("running", &running)] {
-            for px in buf.chunks_exact(4) {
+            for px in buf.as_chunks::<4>().0 {
                 if px[3] > 16 {
                     assert!(
                         !(px[2] > px[0].saturating_add(8) && px[2] > px[1].saturating_add(8)),

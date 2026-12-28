@@ -473,9 +473,15 @@ impl EngineController {
         let backup_socks = backup
             .as_ref()
             .map(|_| format!("127.0.0.1:{effective_backup_port}"));
-        let upstream = UpstreamManager::new(
+        let backup_uot = backup
+            .as_ref()
+            .map(|b| b.uot_version)
+            .unwrap_or(primary.uot_version);
+        let upstream = UpstreamManager::new_with_uot(
             primary_socks,
+            primary.uot_version,
             backup_socks,
+            backup_uot,
             cfg.failover_enabled && backup.is_some(),
             self.logs.clone(),
         );
@@ -493,9 +499,16 @@ impl EngineController {
             rules.clone(),
             Arc::new(move || up_dns.active_socks()),
         );
+        dns.set_ipv6_enabled(cfg.ipv6);
+
+        let mut sess_cfg = cfg.clone();
+        sess_cfg.mixed_port = effective_mixed_port;
+        sess_cfg.primary_socks_port = effective_primary_port;
+        sess_cfg.backup_socks_port = effective_backup_port;
+        sess_cfg.uot_version = primary.uot_version;
 
         let ctx = Arc::new(RouterContext {
-            cfg: cfg.clone(),
+            cfg: sess_cfg,
             rules,
             dns,
             direct_dns_cache: DirectDnsCache::new(),
@@ -504,6 +517,7 @@ impl EngineController {
             logs: self.logs.clone(),
             so_mark,
             outbound_ifindex,
+            mixed_listen_port: effective_mixed_port,
         });
 
         aux_tasks.push(probe::spawn_tunnel_prewarm(ctx.upstream.primary_addr));
@@ -654,6 +668,10 @@ impl EngineController {
         let backup_socks = backup
             .as_ref()
             .map(|_| format!("127.0.0.1:{effective_backup_port}"));
+        let backup_uot = backup
+            .as_ref()
+            .map(|b| b.uot_version)
+            .unwrap_or(primary.uot_version);
 
         let swap_outcome = {
             let mut guard = self.session.lock().unwrap();
@@ -662,7 +680,13 @@ impl EngineController {
                 sess.server_ips = new_server_ips;
                 sess.ctx
                     .upstream
-                    .reconfigure_backup(backup_socks, cfg.failover_enabled && backup.is_some());
+                    .set_primary_uot_version(primary.uot_version);
+                sess.ctx.upstream.reconfigure_backup_with_uot(
+                    backup_socks,
+                    backup_uot,
+                    cfg.failover_enabled && backup.is_some(),
+                );
+                sess.ctx.dns.set_ipv6_enabled(cfg.ipv6);
                 let prev_rules = std::mem::replace(&mut *sess.ctx.rules.write().unwrap(), new_rules);
                 sess.ctx.dns.clear_cache();
                 sess.ctx.direct_dns_cache.clear();
@@ -747,6 +771,15 @@ impl EngineController {
         } else {
             self.config.read().unwrap().mixed_port
         }
+    }
+
+    /// Return a clone of `AppConfig` with `mixed_port` set to the live running session's
+    /// `effective_mixed_port` so updaters using `use_local_proxy` connect to the actual port
+    /// even after automatic port-conflict fallback.
+    pub fn effective_config(&self) -> AppConfig {
+        let mut cfg = self.config();
+        cfg.mixed_port = self.effective_mixed_port();
+        cfg
     }
 
     /// Cheaply read `(running, tx_bytes, rx_bytes)` without cloning config or probing child status.
@@ -919,6 +952,7 @@ mod tests {
             logs: ctrl.logs().clone(),
             so_mark: 0,
             outbound_ifindex: 0,
+            mixed_listen_port: 0,
         });
 
         // Spawn a harmless short-lived sleeper child so RunningSession is authentic

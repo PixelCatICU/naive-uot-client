@@ -451,6 +451,7 @@ mod tests {
             logs,
             so_mark: 0,
             outbound_ifindex: 0,
+            mixed_listen_port: 0,
         })
     }
 

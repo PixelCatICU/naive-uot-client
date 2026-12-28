@@ -8,7 +8,7 @@ use fakeip::{is_rfc2544_benchmark, FakeIpPool, RealIpCache};
 use std::collections::HashMap;
 use std::io;
 use std::net::{IpAddr, SocketAddr};
-use std::sync::atomic::{AtomicU16, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -33,6 +33,7 @@ pub struct SplitDnsService {
     /// Keyed by `(qname, qtype, is_proxy)` so Direct (CN) and Proxy (remote) answers never collide.
     resp_cache: RwLock<HashMap<(String, u16, bool), CachedReply>>,
     next_txid: AtomicU16,
+    ipv6_enabled: AtomicBool,
 }
 
 impl SplitDnsService {
@@ -64,7 +65,12 @@ impl SplitDnsService {
             realip_cache,
             resp_cache: RwLock::new(HashMap::new()),
             next_txid: AtomicU16::new(0x1001),
+            ipv6_enabled: AtomicBool::new(true),
         })
+    }
+
+    pub fn set_ipv6_enabled(&self, enabled: bool) {
+        self.ipv6_enabled.store(enabled, Ordering::Relaxed);
     }
 
     pub fn is_fake_ip(&self, ip: IpAddr) -> bool {
@@ -152,6 +158,10 @@ impl SplitDnsService {
 
         if action == Action::Block && self.cfg.adblock_enabled {
             return Ok(build_nxdomain(req, &q));
+        }
+
+        if !self.ipv6_enabled.load(Ordering::Relaxed) && q.qtype == QTYPE_AAAA {
+            return Ok(build_empty_noerror(req, &q));
         }
 
         if action == Action::Proxy && self.cfg.filter_proxy_aaaa && q.qtype == QTYPE_AAAA {

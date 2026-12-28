@@ -384,6 +384,8 @@ pub(crate) fn wire_node_callbacks(
     {
         let w = win.as_weak();
         let c = ctrl.clone();
+        let b = bridge.clone();
+        let tg = toggling.clone();
         win.on_select_backup_node(move |id| {
             let id_s = id.to_string();
             if c.config().active_node_id == id_s {
@@ -392,6 +394,17 @@ pub(crate) fn wire_node_callbacks(
                 }
                 return;
             }
+            let swap_guard = if c.is_running_sync() {
+                if tg.swap(true, Ordering::AcqRel) {
+                    if let Some(win) = w.upgrade() {
+                        win.set_toast_message("代理正在切换中，请稍后再试...".into());
+                    }
+                    return;
+                }
+                Some(AtomicResetGuard(tg.clone()))
+            } else {
+                None
+            };
             if let Err(e) = c.update_config(|cfg| {
                 cfg.backup_node_id = id_s;
                 cfg.failover_enabled = true;
@@ -404,10 +417,24 @@ pub(crate) fn wire_node_callbacks(
             if let Some(win) = w.upgrade() {
                 sync_static_ui(&win, &c);
                 sync_live_ui(&win, &c);
-                if c.is_running_sync() {
-                    win.set_toast_message(
-                        "已设为备用节点并开启主备故障转移；重启总开关后生效。".into(),
-                    );
+                if let Some(guard) = swap_guard {
+                    win.set_toast_message("正在热启用备用节点故障转移...".into());
+                    let w2 = w.clone();
+                    let c2 = c.clone();
+                    let b2 = b.clone();
+                    std::thread::spawn(move || {
+                        let _guard = guard;
+                        let msg = match b2.hot_swap_node(c2.clone()) {
+                            Ok(()) => "已设为故障转移备用节点并立即热生效！".to_string(),
+                            Err(e) => format!("备用节点已保存，但热生效失败：{e}"),
+                        };
+                        let _ = slint::invoke_from_event_loop(move || {
+                            if let Some(win) = w2.upgrade() {
+                                sync_live_ui(&win, &c2);
+                                win.set_toast_message(msg.into());
+                            }
+                        });
+                    });
                 } else {
                     win.set_toast_message("已设为故障转移备用节点并开启主备切换。".into());
                 }

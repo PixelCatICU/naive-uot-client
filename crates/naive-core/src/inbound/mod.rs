@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use std::io;
 use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, RwLock};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
@@ -124,12 +124,14 @@ impl DirectDnsCache {
 struct BackupUpstream {
     socks: Option<String>,
     addr: Option<SocketAddr>,
+    uot_version: u8,
     failover_enabled: bool,
 }
 
 pub struct UpstreamManager {
     pub primary_socks: String,
     pub primary_addr: SocketAddr,
+    primary_uot_version: AtomicU8,
     backup: RwLock<BackupUpstream>,
     using_backup: AtomicBool,
     logs: LogStore,
@@ -142,6 +144,17 @@ impl UpstreamManager {
         failover_enabled: bool,
         logs: LogStore,
     ) -> Arc<Self> {
+        Self::new_with_uot(primary_socks, 2, backup_socks, 2, failover_enabled, logs)
+    }
+
+    pub fn new_with_uot(
+        primary_socks: String,
+        primary_uot_version: u8,
+        backup_socks: Option<String>,
+        backup_uot_version: u8,
+        failover_enabled: bool,
+        logs: LogStore,
+    ) -> Arc<Self> {
         let primary_addr = primary_socks
             .parse::<SocketAddr>()
             .unwrap_or_else(|_| SocketAddr::from(([127, 0, 0, 1], 10808)));
@@ -151,9 +164,11 @@ impl UpstreamManager {
         Arc::new(Self {
             primary_socks,
             primary_addr,
+            primary_uot_version: AtomicU8::new(primary_uot_version),
             backup: RwLock::new(BackupUpstream {
                 socks: backup_socks,
                 addr: backup_addr,
+                uot_version: backup_uot_version,
                 failover_enabled,
             }),
             using_backup: AtomicBool::new(false),
@@ -161,15 +176,43 @@ impl UpstreamManager {
         })
     }
 
+    pub fn set_primary_uot_version(&self, uot_version: u8) {
+        self.primary_uot_version.store(uot_version, Ordering::Release);
+    }
+
     pub fn reconfigure_backup(&self, backup_socks: Option<String>, failover_enabled: bool) {
+        self.reconfigure_backup_with_uot(backup_socks, 2, failover_enabled);
+    }
+
+    pub fn reconfigure_backup_with_uot(
+        &self,
+        backup_socks: Option<String>,
+        backup_uot_version: u8,
+        failover_enabled: bool,
+    ) {
         let addr = backup_socks
             .as_deref()
             .and_then(|s| s.parse::<SocketAddr>().ok());
         let mut bak = self.backup.write().unwrap();
         bak.socks = backup_socks;
         bak.addr = addr;
+        bak.uot_version = backup_uot_version;
         bak.failover_enabled = failover_enabled;
         self.using_backup.store(false, Ordering::Release);
+    }
+
+    pub fn active_uot_version(&self) -> u8 {
+        if self.using_backup.load(Ordering::Acquire) {
+            let bak = self.backup.read().unwrap();
+            if bak.failover_enabled && bak.socks.is_some() {
+                return bak.uot_version;
+            }
+        }
+        self.primary_uot_version.load(Ordering::Acquire)
+    }
+
+    pub fn backup_port(&self) -> Option<u16> {
+        self.backup.read().unwrap().addr.map(|a| a.port())
     }
 
     pub fn active_socks(&self) -> String {
@@ -263,6 +306,100 @@ pub struct RouterContext {
     pub logs: LogStore,
     pub so_mark: u32,
     pub outbound_ifindex: u32,
+    pub mixed_listen_port: u16,
+}
+
+impl RouterContext {
+    /// Guard against infinite self-connect fork-bombs when a client or TUN probe targets
+    /// our own TUN `/30` or `/126` subnet or our own local mixed/SOCKS listener ports.
+    #[inline]
+    pub fn is_self_or_tun_loop_target(&self, sa: SocketAddr) -> bool {
+        if tun_stack::is_tun_interface_subnet(sa.ip()) {
+            return true;
+        }
+        let is_local = match sa.ip() {
+            IpAddr::V4(v4) => v4.is_loopback() || v4.is_unspecified(),
+            IpAddr::V6(v6) => {
+                v6.is_loopback()
+                    || v6.is_unspecified()
+                    || v6
+                        .to_ipv4_mapped()
+                        .is_some_and(|m| m.is_loopback() || m.is_unspecified())
+            }
+        };
+        if !is_local || sa.port() == 0 {
+            return false;
+        }
+        let p = sa.port();
+        (self.mixed_listen_port != 0 && p == self.mixed_listen_port)
+            || p == self.upstream.primary_addr.port()
+            || self.upstream.backup_port() == Some(p)
+    }
+}
+
+/// Serve RFC 1035 2-byte length-prefixed DNS-over-TCP queries directed to the virtual TUN DNS
+/// (`172.19.0.2:53` / `[fdfe:dcba:9876::2]:53`), preventing TCP port 53 fallback from dialing
+/// `172.19.0.2:53` directly back into the TUN interface.
+async fn serve_virtual_dns_tcp<S>(
+    ctx: &RouterContext,
+    mut client: S,
+    initial_payload: Vec<u8>,
+) -> io::Result<()>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    let mut pending = initial_payload;
+    let mut read_pos = 0usize;
+    let mut tmp = [0u8; 2048];
+
+    loop {
+        while pending.len().saturating_sub(read_pos) < 2 {
+            match tokio::time::timeout(Duration::from_secs(5), client.read(&mut tmp)).await {
+                Ok(Ok(0)) => return Ok(()),
+                Ok(Ok(n)) => pending.extend_from_slice(&tmp[..n]),
+                Ok(Err(e)) => return Err(e),
+                Err(_) => return Ok(()),
+            }
+        }
+        let qlen = u16::from_be_bytes([pending[read_pos], pending[read_pos + 1]]) as usize;
+        read_pos += 2;
+        if !(12..=4096).contains(&qlen) {
+            return Ok(());
+        }
+        while pending.len().saturating_sub(read_pos) < qlen {
+            match tokio::time::timeout(Duration::from_secs(5), client.read(&mut tmp)).await {
+                Ok(Ok(0)) => return Ok(()),
+                Ok(Ok(n)) => pending.extend_from_slice(&tmp[..n]),
+                Ok(Err(e)) => return Err(e),
+                Err(_) => return Ok(()),
+            }
+        }
+        let req = &pending[read_pos..read_pos + qlen];
+        ctx.stats
+            .tx_bytes
+            .fetch_add((2 + qlen) as u64, Ordering::Relaxed);
+        let Ok(resp) = ctx.dns.handle_query(req).await else {
+            return Ok(());
+        };
+        read_pos += qlen;
+        if read_pos == pending.len() {
+            pending.clear();
+            read_pos = 0;
+        }
+        if resp.len() > u16::MAX as usize {
+            return Ok(());
+        }
+        let mut framed = Vec::with_capacity(2 + resp.len());
+        framed.extend_from_slice(&(resp.len() as u16).to_be_bytes());
+        framed.extend_from_slice(&resp);
+        tokio::time::timeout(Duration::from_secs(5), client.write_all(&framed))
+            .await
+            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "DNS TCP write timeout"))??;
+        let _ = client.flush().await;
+        ctx.stats
+            .rx_bytes
+            .fetch_add(framed.len() as u64, Ordering::Relaxed);
+    }
 }
 
 pub async fn relay_tcp<S>(
@@ -276,6 +413,14 @@ where
 {
     ctx.stats.active_tcp.fetch_add(1, Ordering::Relaxed);
     let _guard = ActiveCounter(&ctx.stats.active_tcp);
+
+    if ctx.cfg.dns.enabled {
+        if let TargetAddr::Ip(sa) = initial_target {
+            if tun_stack::is_tun_virtual_dns(sa.ip(), sa.port()) {
+                return serve_virtual_dns_tcp(&ctx, client, initial_payload).await;
+            }
+        }
+    }
 
     let mut first_buf = initial_payload;
     let mut dst_domain: Option<String>;
@@ -345,7 +490,7 @@ where
     match action {
         Action::Block => return Ok(()),
         Action::Direct => {
-            let connect_addrs: Vec<SocketAddr> = match dst_ip {
+            let mut connect_addrs: Vec<SocketAddr> = match dst_ip {
                 Some(ip) => vec![SocketAddr::new(ip, dst_port)],
                 None => {
                     let Some(ref dom) = dst_domain else {
@@ -394,6 +539,10 @@ where
                         .collect()
                 }
             };
+            connect_addrs.retain(|&sa| !ctx.is_self_or_tun_loop_target(sa));
+            if connect_addrs.is_empty() {
+                return Ok(());
+            }
             let mut remote = dial_direct_happy_eyeballs(
                 &connect_addrs,
                 ctx.so_mark,
@@ -608,9 +757,17 @@ impl UdpRelayPool {
         if payload.is_empty() {
             return;
         }
-        // Intercept TUN DNS (port 53 to virtual DNS 172.19.0.2 or any DNS when Split DNS enabled)
+        // Intercept TUN DNS (port 53 to virtual DNS 172.19.0.2 / fdfe:dcba:9876::2 or any DNS when Split DNS enabled)
         if self.ctx.cfg.dns.enabled && orig_dst.port() == 53 {
+            self.ctx
+                .stats
+                .tx_bytes
+                .fetch_add(payload.len() as u64, Ordering::Relaxed);
             if let Ok(resp) = self.ctx.dns.handle_query(&payload).await {
+                self.ctx
+                    .stats
+                    .rx_bytes
+                    .fetch_add(resp.len() as u64, Ordering::Relaxed);
                 let _ = self
                     .reply_tx
                     .send(UdpReply {
@@ -636,7 +793,7 @@ impl UdpRelayPool {
         match action {
             Action::Block => (),
             Action::Proxy => {
-                if !self.ctx.cfg.udp_enabled || self.ctx.cfg.uot_version == 0 {
+                if !self.ctx.cfg.udp_enabled || self.ctx.upstream.active_uot_version() == 0 {
                     return;
                 }
                 let target = if is_fake {
@@ -660,7 +817,7 @@ impl UdpRelayPool {
                 self.dispatch(client, orig_dst, target, payload, true).await;
             }
             Action::Direct => {
-                if is_fake {
+                if is_fake || self.ctx.is_self_or_tun_loop_target(orig_dst) {
                     return;
                 }
                 self.dispatch(client, orig_dst, TargetAddr::Ip(orig_dst), payload, false)
@@ -766,7 +923,11 @@ async fn run_uot_session(
     start_time: Instant,
 ) {
     let socks = ctx.upstream.active_socks();
-    let Ok(conn) = UotConn::dial_multiplexed(&socks, ctx.cfg.uot_version, Duration::from_secs(8)).await else {
+    let uot_ver = ctx.upstream.active_uot_version();
+    if uot_ver == 0 {
+        return;
+    }
+    let Ok(conn) = UotConn::dial_multiplexed(&socks, uot_ver, Duration::from_secs(8)).await else {
         return;
     };
     let (mut reader, mut writer) = conn.into_split();
@@ -845,21 +1006,27 @@ async fn run_direct_udp(
 
     let mut read_task = tokio::spawn(async move {
         let mut buf = vec![0u8; 65535];
-        while let Ok(Ok((n, peer))) =
-            tokio::time::timeout(Duration::from_secs(90), sr.recv_from(&mut buf)).await
-        {
-            last_r.store(start_time.elapsed().as_millis() as u64, Ordering::Relaxed);
-            stats_r.rx_bytes.fetch_add(n as u64, Ordering::Relaxed);
-            if reply_tx
-                .send(UdpReply {
-                    src: peer,
-                    dst: client,
-                    payload: buf[..n].to_vec(),
-                })
-                .await
-                .is_err()
-            {
-                break;
+        loop {
+            match tokio::time::timeout(Duration::from_secs(90), sr.recv_from(&mut buf)).await {
+                Ok(Ok((n, peer))) => {
+                    last_r.store(start_time.elapsed().as_millis() as u64, Ordering::Relaxed);
+                    stats_r.rx_bytes.fetch_add(n as u64, Ordering::Relaxed);
+                    if reply_tx
+                        .send(UdpReply {
+                            src: peer,
+                            dst: client,
+                            payload: buf[..n].to_vec(),
+                        })
+                        .await
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+                // On Windows, transient ICMP Port Unreachable can surface as WSAECONNRESET (10054)
+                // on a shared unconnected UDP NAT socket; never kill the whole session for one peer.
+                Ok(Err(e)) if e.kind() == io::ErrorKind::ConnectionReset => continue,
+                _ => break,
             }
         }
     });
@@ -926,6 +1093,7 @@ mod tests {
             logs,
             so_mark: 0,
             outbound_ifindex: 0,
+            mixed_listen_port: 0,
         })
     }
 
@@ -1153,6 +1321,7 @@ mod tests {
             logs,
             so_mark: 0,
             outbound_ifindex: 42,
+            mixed_listen_port: 0,
         });
 
         let (mut app_side, relay_side) = tokio::io::duplex(4096);
@@ -1229,5 +1398,119 @@ mod tests {
         assert!(!mgr.is_using_backup());
         assert_eq!(mgr.active_socks(), "127.0.0.1:10808");
         assert!(mgr.spawn_failover_loop().is_none());
+    }
+
+    #[tokio::test]
+    async fn relay_tcp_intercepts_virtual_tun_dns_over_tcp_and_blocks_self_loops() {
+        use crate::dns::wire::{build_query, extract_answer_ips, QTYPE_A, QTYPE_AAAA};
+
+        let mut cfg = AppConfig {
+            routing_mode: RoutingMode::Global,
+            ..Default::default()
+        };
+        cfg.dns.mode = crate::config::DnsMode::Fakeip;
+        let empty_dir = std::env::temp_dir().join(format!(
+            "naive_inbound_dnstcp_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let rules = Arc::new(RwLock::new(RuleEngine::build(&cfg, &empty_dir, &[])));
+        let logs = LogStore::new(32);
+        let upstream = UpstreamManager::new_with_uot(
+            "127.0.0.1:10808".to_string(),
+            2,
+            Some("127.0.0.1:10809".to_string()),
+            0,
+            true,
+            logs.clone(),
+        );
+        let up_dns = upstream.clone();
+        let dns = SplitDnsService::new(
+            cfg.dns.clone(),
+            0,
+            rules.clone(),
+            Arc::new(move || up_dns.active_socks()),
+        );
+        let ctx = Arc::new(RouterContext {
+            cfg,
+            rules,
+            dns,
+            direct_dns_cache: DirectDnsCache::new(),
+            upstream,
+            stats: Arc::new(TrafficStats::default()),
+            logs,
+            so_mark: 0,
+            outbound_ifindex: 0,
+            mixed_listen_port: 1088,
+        });
+
+        // 1. Verify self-listener and TUN-subnet loop guard
+        assert!(ctx.is_self_or_tun_loop_target("127.0.0.1:1088".parse().unwrap()));
+        assert!(ctx.is_self_or_tun_loop_target("[::1]:1088".parse().unwrap()));
+        assert!(ctx.is_self_or_tun_loop_target("127.0.0.1:10808".parse().unwrap()));
+        assert!(ctx.is_self_or_tun_loop_target("127.0.0.1:10809".parse().unwrap()));
+        assert!(ctx.is_self_or_tun_loop_target("172.19.0.1:445".parse().unwrap()));
+        assert!(ctx.is_self_or_tun_loop_target("172.19.0.2:80".parse().unwrap()));
+        assert!(ctx.is_self_or_tun_loop_target("[fdfe:dcba:9876::2]:443".parse().unwrap()));
+        assert!(!ctx.is_self_or_tun_loop_target("127.0.0.1:8080".parse().unwrap()));
+        assert!(!ctx.is_self_or_tun_loop_target("192.168.1.1:80".parse().unwrap()));
+
+        // 2. Verify per-node UoT version tracking across primary / backup / hot-swap
+        assert_eq!(ctx.upstream.active_uot_version(), 2);
+        ctx.upstream.using_backup.store(true, Ordering::Release);
+        assert_eq!(ctx.upstream.active_uot_version(), 0);
+        ctx.upstream.set_primary_uot_version(1);
+        ctx.upstream.using_backup.store(false, Ordering::Release);
+        assert_eq!(ctx.upstream.active_uot_version(), 1);
+
+        // 3. Verify DNS-over-TCP interception on virtual TUN DNS 172.19.0.2:53 + ipv6_enabled toggle
+        let (mut client_side, server_side) = tokio::io::duplex(4096);
+        let relay_ctx = ctx.clone();
+        let task = tokio::spawn(async move {
+            relay_tcp(
+                relay_ctx,
+                TargetAddr::Ip("172.19.0.2:53".parse().unwrap()),
+                server_side,
+                Vec::new(),
+            )
+            .await
+        });
+
+        let q4 = build_query(0x4242, "cloudflare.com", QTYPE_A);
+        let mut framed = Vec::new();
+        framed.extend_from_slice(&(q4.len() as u16).to_be_bytes());
+        framed.extend_from_slice(&q4);
+        client_side.write_all(&framed).await.unwrap();
+
+        let mut rlen_b = [0u8; 2];
+        client_side.read_exact(&mut rlen_b).await.unwrap();
+        let rlen = u16::from_be_bytes(rlen_b) as usize;
+        let mut rbuf = vec![0u8; rlen];
+        client_side.read_exact(&mut rbuf).await.unwrap();
+        let ips = extract_answer_ips(&rbuf);
+        assert_eq!(ips.len(), 1);
+        assert!(ctx.dns.is_fake_ip(ips[0]));
+
+        // When ipv6_enabled is false, AAAA over TCP returns empty NOERROR immediately
+        ctx.dns.set_ipv6_enabled(false);
+        let q6 = build_query(0x4243, "cloudflare.com", QTYPE_AAAA);
+        let mut framed6 = Vec::new();
+        framed6.extend_from_slice(&(q6.len() as u16).to_be_bytes());
+        framed6.extend_from_slice(&q6);
+        client_side.write_all(&framed6).await.unwrap();
+
+        client_side.read_exact(&mut rlen_b).await.unwrap();
+        let rlen6 = u16::from_be_bytes(rlen_b) as usize;
+        let mut rbuf6 = vec![0u8; rlen6];
+        client_side.read_exact(&mut rbuf6).await.unwrap();
+        assert!(extract_answer_ips(&rbuf6).is_empty());
+        assert!(ctx.stats.tx_bytes.load(Ordering::Relaxed) > 0);
+        assert!(ctx.stats.rx_bytes.load(Ordering::Relaxed) > 0);
+
+        drop(client_side);
+        task.await.unwrap().unwrap();
     }
 }

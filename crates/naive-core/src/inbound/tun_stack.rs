@@ -16,6 +16,7 @@ use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
@@ -145,25 +146,43 @@ pub struct VirtualTcpStream {
     rx: mpsc::Receiver<Vec<u8>>,
     app_to_tun: Arc<StdMutex<AppToTunPipe>>,
     tun_wake: Arc<Notify>,
+    rx_paused: Arc<AtomicBool>,
     pending_read: Vec<u8>,
     read_offset: usize,
 }
+
+type VirtualTcpRxPausePair = (
+    VirtualTcpStream,
+    mpsc::Sender<Vec<u8>>,
+    Arc<StdMutex<AppToTunPipe>>,
+    Arc<AtomicBool>,
+);
 
 impl VirtualTcpStream {
     pub fn new_pair(
         write_cap: usize,
         tun_wake: Arc<Notify>,
     ) -> (Self, mpsc::Sender<Vec<u8>>, Arc<StdMutex<AppToTunPipe>>) {
+        let (s, tx, pipe, _) = Self::new_pair_with_rx_pause(write_cap, tun_wake);
+        (s, tx, pipe)
+    }
+
+    pub(crate) fn new_pair_with_rx_pause(
+        write_cap: usize,
+        tun_wake: Arc<Notify>,
+    ) -> VirtualTcpRxPausePair {
         let (to_app_tx, to_app_rx) = mpsc::channel(64);
         let pipe = Arc::new(StdMutex::new(AppToTunPipe::new(write_cap)));
+        let rx_paused = Arc::new(AtomicBool::new(false));
         let stream = Self {
             rx: to_app_rx,
             app_to_tun: pipe.clone(),
             tun_wake,
+            rx_paused: rx_paused.clone(),
             pending_read: Vec::new(),
             read_offset: 0,
         };
-        (stream, to_app_tx, pipe)
+        (stream, to_app_tx, pipe, rx_paused)
     }
 }
 
@@ -186,6 +205,11 @@ impl AsyncRead for VirtualTcpStream {
         }
         match self.rx.poll_recv(cx) {
             Poll::Ready(Some(chunk)) => {
+                if self.rx_paused.load(Ordering::Relaxed)
+                    && self.rx_paused.swap(false, Ordering::AcqRel)
+                {
+                    self.tun_wake.notify_one();
+                }
                 let n = chunk.len().min(buf.remaining());
                 buf.put_slice(&chunk[..n]);
                 if n < chunk.len() {
@@ -259,6 +283,7 @@ impl Drop for VirtualTcpStream {
 struct TcpBridgeEntry {
     to_app: Option<mpsc::Sender<Vec<u8>>>,
     app_to_tun: Arc<StdMutex<AppToTunPipe>>,
+    rx_paused: Arc<AtomicBool>,
     last_active: Instant,
     fin_sent: bool,
 }
@@ -370,7 +395,10 @@ pub async fn run_tun_stack(
                                     consumed = data.len();
                                     (data.len(), ())
                                 }
-                                Err(mpsc::error::TrySendError::Full(_)) => (0, ()),
+                                Err(mpsc::error::TrySendError::Full(_)) => {
+                                    entry.rx_paused.store(true, Ordering::Release);
+                                    (0, ())
+                                }
                                 Err(mpsc::error::TrySendError::Closed(_)) => {
                                     app_rx_closed = true;
                                     (0, ())
@@ -598,13 +626,14 @@ fn ingest_packet(
                 };
                 if sock.listen(listen_ep).is_ok() {
                     let handle = sockets.add(sock);
-                    let (vstream, to_app_tx, app_to_tun) =
-                        VirtualTcpStream::new_pair(TCP_BUF_SIZE, tun_wake.clone());
+                    let (vstream, to_app_tx, app_to_tun, rx_paused) =
+                        VirtualTcpStream::new_pair_with_rx_pause(TCP_BUF_SIZE, tun_wake.clone());
                     tcp_bridges.insert(
                         handle,
                         TcpBridgeEntry {
                             to_app: Some(to_app_tx),
                             app_to_tun,
+                            rx_paused,
                             last_active: Instant::now(),
                             fin_sent: false,
                         },
@@ -693,37 +722,64 @@ fn inspect_ip_packet(pkt: &[u8]) -> Option<IpPacketInfo<'_>> {
     }
 }
 
-/// Filter out non-routable OS broadcast/multicast/link-local noise (Windows SSDP, mDNS,
-/// LLMNR, NetBIOS, WS-Discovery, IPv6 ff02::*) before spawning Tokio tasks or UoT sessions.
-fn is_routable_tun_dst(ip: IpAddr, port: u16) -> bool {
+/// Returns true if `(ip, port)` is the virtual TUN DNS endpoint (`172.19.0.2:53` or `[fdfe:dcba:9876::2]:53`).
+#[inline]
+pub fn is_tun_virtual_dns(ip: IpAddr, port: u16) -> bool {
+    if port != 53 {
+        return false;
+    }
+    match ip {
+        IpAddr::V4(v4) => v4 == Ipv4Addr::new(172, 19, 0, 2),
+        IpAddr::V6(v6) => {
+            if let Some(m) = v6.to_ipv4_mapped() {
+                m == Ipv4Addr::new(172, 19, 0, 2)
+            } else {
+                v6 == Ipv6Addr::new(0xfdfe, 0xdcba, 0x9876, 0, 0, 0, 0, 2)
+            }
+        }
+    }
+}
+
+/// Returns true if `ip` belongs to the local TUN interface subnet (`172.19.0.0/30` or `fdfe:dcba:9876::/126`).
+#[inline]
+pub fn is_tun_interface_subnet(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => {
-            // Always allow virtual TUN DNS (172.19.0.2:53)
-            if v4 == Ipv4Addr::new(172, 19, 0, 2) && port == 53 {
-                return true;
+            (u32::from(v4) & 0xffff_fffc) == u32::from(Ipv4Addr::new(172, 19, 0, 0))
+        }
+        IpAddr::V6(v6) => {
+            if let Some(m) = v6.to_ipv4_mapped() {
+                (u32::from(m) & 0xffff_fffc) == u32::from(Ipv4Addr::new(172, 19, 0, 0))
+            } else {
+                (u128::from(v6) & !3u128)
+                    == u128::from(Ipv6Addr::new(0xfdfe, 0xdcba, 0x9876, 0, 0, 0, 0, 0))
             }
-            if v4.is_multicast()
+        }
+    }
+}
+
+/// Filter out non-routable OS broadcast/multicast/link-local noise (Windows SSDP, mDNS,
+/// LLMNR, NetBIOS, WS-Discovery, IPv6 ff02::*) and non-DNS probes targeting the TUN subnet
+/// (`172.19.0.0/30`, `fdfe:dcba:9876::/126`) before spawning Tokio tasks or UoT sessions.
+fn is_routable_tun_dst(ip: IpAddr, port: u16) -> bool {
+    if is_tun_virtual_dns(ip, port) {
+        return true;
+    }
+    if is_tun_interface_subnet(ip) {
+        return false;
+    }
+    match ip {
+        IpAddr::V4(v4) => {
+            !(v4.is_multicast()
                 || v4.is_broadcast()
                 || v4.is_unspecified()
                 || v4.is_loopback()
-                || v4.is_link_local()
-                || v4 == Ipv4Addr::new(172, 19, 0, 3) // TUN /30 broadcast
-                || v4 == Ipv4Addr::new(172, 19, 0, 0) // TUN /30 network
-            {
-                return false;
-            }
-            true
+                || v4.is_link_local())
         }
         IpAddr::V6(v6) => {
-            if v6 == Ipv6Addr::new(0xfdfe, 0xdcba, 0x9876, 0, 0, 0, 0, 2) && port == 53 {
-                return true;
-            }
             let seg0 = v6.segments()[0];
             let is_link_local = (seg0 & 0xffc0) == 0xfe80;
-            if v6.is_multicast() || v6.is_unspecified() || v6.is_loopback() || is_link_local {
-                return false;
-            }
-            true
+            !(v6.is_multicast() || v6.is_unspecified() || v6.is_loopback() || is_link_local)
         }
     }
 }
@@ -818,11 +874,11 @@ pub fn build_udp_ip_packet(src: SocketAddr, dst: SocketAddr, payload: &[u8]) -> 
 
 fn internet_checksum(data: &[u8]) -> u16 {
     let mut sum = 0u32;
-    let mut chunks = data.chunks_exact(2);
-    for c in &mut chunks {
-        sum += u16::from_be_bytes([c[0], c[1]]) as u32;
+    let (chunks, rem) = data.as_chunks::<2>();
+    for c in chunks {
+        sum += u16::from_be_bytes(*c) as u32;
     }
-    if let Some(&last) = chunks.remainder().first() {
+    if let Some(&last) = rem.first() {
         sum += (last as u32) << 8;
     }
     while (sum >> 16) != 0 {
@@ -877,5 +933,12 @@ mod tests {
         assert!(!is_routable_tun_dst(IpAddr::V4(Ipv4Addr::new(169, 254, 1, 2)), 5355));
         assert!(!is_routable_tun_dst("ff02::fb".parse().unwrap(), 5353));
         assert!(!is_routable_tun_dst("fe80::1".parse().unwrap(), 547));
+        // Non-DNS probes targeting TUN's own /30 or /126 addresses (e.g. Windows SMB 445, DoH 443, HTTP 80) MUST drop
+        assert!(!is_routable_tun_dst(IpAddr::V4(Ipv4Addr::new(172, 19, 0, 1)), 445));
+        assert!(!is_routable_tun_dst(IpAddr::V4(Ipv4Addr::new(172, 19, 0, 1)), 53));
+        assert!(!is_routable_tun_dst(IpAddr::V4(Ipv4Addr::new(172, 19, 0, 2)), 80));
+        assert!(!is_routable_tun_dst(IpAddr::V4(Ipv4Addr::new(172, 19, 0, 2)), 443));
+        assert!(!is_routable_tun_dst("fdfe:dcba:9876::1".parse().unwrap(), 445));
+        assert!(!is_routable_tun_dst("fdfe:dcba:9876::2".parse().unwrap(), 443));
     }
 }

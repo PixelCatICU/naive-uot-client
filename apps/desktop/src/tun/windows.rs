@@ -5,13 +5,13 @@ use std::path::Path;
 
 #[cfg(target_os = "windows")]
 use super::{
-    is_routable_bypass_v4, DesktopTunGuard, DesktopTunHandle, DesktopTunOpen, TUN_MTU_MAX,
-    TUN_MTU_MIN,
+    is_routable_bypass_v4, is_routable_bypass_v6, DesktopTunGuard, DesktopTunHandle,
+    DesktopTunOpen, TUN_MTU_MAX, TUN_MTU_MIN,
 };
 #[cfg(target_os = "windows")]
 use std::collections::HashSet;
 #[cfg(target_os = "windows")]
-use std::net::{IpAddr, Ipv4Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 #[cfg(target_os = "windows")]
 use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(target_os = "windows")]
@@ -93,6 +93,34 @@ fn parse_windows_ps_default_route(output: &str) -> Option<WindowsDefaultRoute> {
         if ifindex != 0 {
             return Some(WindowsDefaultRoute {
                 gateway: gw.to_string(),
+                ifindex,
+            });
+        }
+    }
+    None
+}
+
+fn parse_windows_ps_default_route_v6(output: &str) -> Option<WindowsDefaultRoute> {
+    for line in output.lines() {
+        let mut parts = line.split_whitespace();
+        let Some(gw) = parts.next() else { continue };
+        let Some(idx_str) = parts.next() else { continue };
+        let gw_clean = gw.split('%').next().unwrap_or(gw);
+        let Ok(gw_ip) = gw_clean.parse::<std::net::Ipv6Addr>() else {
+            continue;
+        };
+        if gw_ip.is_unspecified()
+            || gw_ip.is_loopback()
+            || gw_ip == std::net::Ipv6Addr::new(0xfdfe, 0xdcba, 0x9876, 0, 0, 0, 0, 2)
+        {
+            continue;
+        }
+        let Ok(ifindex) = idx_str.parse::<u32>() else {
+            continue;
+        };
+        if ifindex != 0 {
+            return Some(WindowsDefaultRoute {
+                gateway: gw_clean.to_string(),
                 ifindex,
             });
         }
@@ -459,17 +487,26 @@ impl Drop for WintunRuntime {
 }
 
 #[cfg(target_os = "windows")]
-struct WindowsAddedRoute {
-    dest: String,
-    mask: String,
-    gateway: String,
+enum WindowsAddedRoute {
+    V4 {
+        dest: String,
+        mask: String,
+        gateway: String,
+    },
+    V6 {
+        prefix: String,
+        interface: String,
+        nexthop: Option<String>,
+    },
 }
 
 #[cfg(target_os = "windows")]
 pub(super) struct WindowsRouteCleanupGuard {
     default_route: WindowsDefaultRoute,
+    default_route_v6: Option<Option<WindowsDefaultRoute>>,
     added_routes: Vec<WindowsAddedRoute>,
     added_host_v4: HashSet<Ipv4Addr>,
+    added_host_v6: HashSet<Ipv6Addr>,
     cleaned: bool,
 }
 
@@ -478,8 +515,10 @@ impl WindowsRouteCleanupGuard {
     fn new(default_route: WindowsDefaultRoute) -> Self {
         Self {
             default_route,
+            default_route_v6: None,
             added_routes: Vec::new(),
             added_host_v4: HashSet::new(),
+            added_host_v6: HashSet::new(),
             cleaned: false,
         }
     }
@@ -490,71 +529,115 @@ impl WindowsRouteCleanupGuard {
         if self.cleaned {
             return Err("Windows TUN 路由已清理，无法增量添加绕过路由".to_string());
         }
+        let v6_only = !ips.is_empty() && ips.iter().all(IpAddr::is_ipv6);
         for ip in ips {
-            let IpAddr::V4(v4) = *ip else {
-                continue;
-            };
-            if !is_routable_bypass_v4(v4) || self.added_host_v4.contains(&v4) {
-                continue;
-            }
-            let ip_str = v4.to_string();
-            let mut cmd = std::process::Command::new("route");
-            cmd.creation_flags(CREATE_NO_WINDOW);
-            cmd.args([
-                "add",
-                &ip_str,
-                "mask",
-                "255.255.255.255",
-                &self.default_route.gateway,
-                "metric",
-                "1",
-            ]);
-            if self.default_route.ifindex != 0 {
-                cmd.args(["IF", &self.default_route.ifindex.to_string()]);
-            }
-            let output = cmd
-                .output()
-                .map_err(|e| format!("执行 route add {ip_str} 失败：{e}"))?;
-            if output.status.success() {
-                self.added_host_v4.insert(v4);
-                self.added_routes.push(WindowsAddedRoute {
-                    dest: ip_str,
-                    mask: "255.255.255.255".to_string(),
-                    gateway: self.default_route.gateway.clone(),
-                });
-            } else {
-                let mut change_cmd = std::process::Command::new("route");
-                change_cmd.creation_flags(CREATE_NO_WINDOW);
-                change_cmd.args([
-                    "change",
-                    &ip_str,
-                    "mask",
-                    "255.255.255.255",
-                    &self.default_route.gateway,
-                    "metric",
-                    "1",
-                ]);
-                if self.default_route.ifindex != 0 {
-                    change_cmd.args(["IF", &self.default_route.ifindex.to_string()]);
+            match *ip {
+                IpAddr::V4(v4) => {
+                    if !is_routable_bypass_v4(v4) || self.added_host_v4.contains(&v4) {
+                        continue;
+                    }
+                    let ip_str = v4.to_string();
+                    let mut cmd = std::process::Command::new("route");
+                    cmd.creation_flags(CREATE_NO_WINDOW);
+                    cmd.args([
+                        "add",
+                        &ip_str,
+                        "mask",
+                        "255.255.255.255",
+                        &self.default_route.gateway,
+                        "metric",
+                        "1",
+                    ]);
+                    if self.default_route.ifindex != 0 {
+                        cmd.args(["IF", &self.default_route.ifindex.to_string()]);
+                    }
+                    let output = cmd
+                        .output()
+                        .map_err(|e| format!("执行 route add {ip_str} 失败：{e}"))?;
+                    if output.status.success() {
+                        self.added_host_v4.insert(v4);
+                        self.added_routes.push(WindowsAddedRoute::V4 {
+                            dest: ip_str,
+                            mask: "255.255.255.255".to_string(),
+                            gateway: self.default_route.gateway.clone(),
+                        });
+                    } else {
+                        let mut change_cmd = std::process::Command::new("route");
+                        change_cmd.creation_flags(CREATE_NO_WINDOW);
+                        change_cmd.args([
+                            "change",
+                            &ip_str,
+                            "mask",
+                            "255.255.255.255",
+                            &self.default_route.gateway,
+                            "metric",
+                            "1",
+                        ]);
+                        if self.default_route.ifindex != 0 {
+                            change_cmd.args(["IF", &self.default_route.ifindex.to_string()]);
+                        }
+                        let change_out = change_cmd
+                            .output()
+                            .map_err(|e| format!("执行 route change {ip_str} 失败：{e}"))?;
+                        if change_out.status.success() {
+                            self.added_host_v4.insert(v4);
+                        } else {
+                            let stderr = String::from_utf8_lossy(&change_out.stderr);
+                            let stdout = String::from_utf8_lossy(&change_out.stdout);
+                            let detail = if !stderr.trim().is_empty() {
+                                stderr.trim()
+                            } else {
+                                stdout.trim()
+                            };
+                            return Err(if detail.is_empty() {
+                                format!("添加 Windows 绕过路由 {ip_str} 失败")
+                            } else {
+                                format!("添加 Windows 绕过路由 {ip_str} 失败：{detail}")
+                            });
+                        }
+                    }
                 }
-                let change_out = change_cmd
-                    .output()
-                    .map_err(|e| format!("执行 route change {ip_str} 失败：{e}"))?;
-                if change_out.status.success() {
-                    self.added_host_v4.insert(v4);
-                } else {
-                    let stderr = String::from_utf8_lossy(&change_out.stderr);
-                    let stdout = String::from_utf8_lossy(&change_out.stdout);
-                    let detail = if !stderr.trim().is_empty() {
-                        stderr.trim()
-                    } else {
-                        stdout.trim()
+                IpAddr::V6(v6) => {
+                    if !is_routable_bypass_v6(v6) || self.added_host_v6.contains(&v6) {
+                        continue;
+                    }
+                    let def6 = self
+                        .default_route_v6
+                        .get_or_insert_with(detect_windows_default_route_v6);
+                    let Some(ref route6) = *def6 else {
+                        // Host has no physical IPv6 default gateway; nothing to bypass over IPv6.
+                        continue;
                     };
-                    return Err(if detail.is_empty() {
-                        format!("添加 Windows 绕过路由 {ip_str} 失败")
-                    } else {
-                        format!("添加 Windows 绕过路由 {ip_str} 失败：{detail}")
-                    });
+                    let prefix = format!("{v6}/128");
+                    let iface_arg = route6.ifindex.to_string();
+                    let out = std::process::Command::new("netsh")
+                        .creation_flags(CREATE_NO_WINDOW)
+                        .args([
+                            "interface",
+                            "ipv6",
+                            "add",
+                            "route",
+                            &format!("prefix={prefix}"),
+                            &format!("interface={iface_arg}"),
+                            &format!("nexthop={}", route6.gateway),
+                            "metric=1",
+                            "store=active",
+                        ])
+                        .output();
+                    match out {
+                        Ok(o) if o.status.success() => {
+                            self.added_host_v6.insert(v6);
+                            self.added_routes.push(WindowsAddedRoute::V6 {
+                                prefix,
+                                interface: iface_arg,
+                                nexthop: Some(route6.gateway.clone()),
+                            });
+                        }
+                        _ if v6_only => {
+                            return Err(format!("添加 Windows IPv6 绕过路由 {prefix} 失败"));
+                        }
+                        _ => {}
+                    }
                 }
             }
         }
@@ -569,10 +652,38 @@ impl WindowsRouteCleanupGuard {
         }
         self.cleaned = true;
         for r in self.added_routes.iter().rev() {
-            let _ = std::process::Command::new("route")
-                .creation_flags(CREATE_NO_WINDOW)
-                .args(["delete", &r.dest, "mask", &r.mask, &r.gateway])
-                .status();
+            match r {
+                WindowsAddedRoute::V4 {
+                    dest,
+                    mask,
+                    gateway,
+                } => {
+                    let _ = std::process::Command::new("route")
+                        .creation_flags(CREATE_NO_WINDOW)
+                        .args(["delete", dest, "mask", mask, gateway])
+                        .status();
+                }
+                WindowsAddedRoute::V6 {
+                    prefix,
+                    interface,
+                    nexthop,
+                } => {
+                    let mut cmd = std::process::Command::new("netsh");
+                    cmd.creation_flags(CREATE_NO_WINDOW).args([
+                        "interface",
+                        "ipv6",
+                        "delete",
+                        "route",
+                        &format!("prefix={prefix}"),
+                        &format!("interface={interface}"),
+                    ]);
+                    if let Some(ref nh) = nexthop {
+                        cmd.arg(format!("nexthop={nh}"));
+                    }
+                    cmd.arg("store=active");
+                    let _ = cmd.status();
+                }
+            }
         }
     }
 }
@@ -675,6 +786,27 @@ fn detect_windows_default_route() -> Result<WindowsDefaultRoute, String> {
 }
 
 #[cfg(target_os = "windows")]
+fn detect_windows_default_route_v6() -> Option<WindowsDefaultRoute> {
+    use std::os::windows::process::CommandExt;
+
+    let out = std::process::Command::new("powershell")
+        .creation_flags(CREATE_NO_WINDOW)
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "Get-NetRoute -DestinationPrefix '::/0' -AddressFamily IPv6 -ErrorAction SilentlyContinue | Where-Object { $_.NextHop -ne '::' -and $_.InterfaceAlias -ne 'NaiveProxyUoT' } | Sort-Object -Property { $_.RouteMetric + $_.InterfaceMetric } | Select-Object -First 1 | ForEach-Object { \"$($_.NextHop) $($_.InterfaceIndex)\" }",
+        ])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    parse_windows_ps_default_route_v6(&text)
+}
+
+#[cfg(target_os = "windows")]
 fn detect_windows_wintun_ifindex() -> Option<u32> {
     use std::os::windows::process::CommandExt;
 
@@ -761,6 +893,18 @@ pub(super) fn open_desktop_tun(
             "interface",
             "ipv4",
             "set",
+            "interface",
+            WINTUN_ADAPTER_NAME,
+            "metric=1",
+            "store=active",
+        ])
+        .status();
+    let _ = std::process::Command::new("netsh")
+        .creation_flags(CREATE_NO_WINDOW)
+        .args([
+            "interface",
+            "ipv4",
+            "set",
             "dnsservers",
             "name=NaiveProxyUoT",
             "source=static",
@@ -781,6 +925,44 @@ pub(super) fn open_desktop_tun(
             "store=active",
         ])
         .status();
+    let _ = std::process::Command::new("netsh")
+        .creation_flags(CREATE_NO_WINDOW)
+        .args([
+            "interface",
+            "ipv6",
+            "set",
+            "subinterface",
+            WINTUN_ADAPTER_NAME,
+            &format!("mtu={mtu}"),
+            "store=active",
+        ])
+        .status();
+    let _ = std::process::Command::new("netsh")
+        .creation_flags(CREATE_NO_WINDOW)
+        .args([
+            "interface",
+            "ipv6",
+            "set",
+            "interface",
+            WINTUN_ADAPTER_NAME,
+            "metric=1",
+            "store=active",
+        ])
+        .status();
+    let _ = std::process::Command::new("netsh")
+        .creation_flags(CREATE_NO_WINDOW)
+        .args([
+            "interface",
+            "ipv6",
+            "set",
+            "dnsservers",
+            "name=NaiveProxyUoT",
+            "source=static",
+            "address=fdfe:dcba:9876::2",
+            "register=none",
+            "validate=no",
+        ])
+        .status();
 
     let tun_ifindex = detect_windows_wintun_ifindex();
     let mut cleanup = WindowsRouteCleanupGuard::new(default_route.clone());
@@ -788,7 +970,7 @@ pub(super) fn open_desktop_tun(
     // 5a. Host bypass routes FIRST (strict anti-loop ordering).
     cleanup.add_bypass_ips(bypass_ips)?;
 
-    // 5b. Split-default IPv4 routes + FakeIP route via 172.19.0.2 metric 5.
+    // 5b. Split-default IPv4 routes + FakeIPv4 route via 172.19.0.2 metric 1.
     for (dest, mask, required) in [
         ("0.0.0.0", "128.0.0.0", true),
         ("128.0.0.0", "128.0.0.0", true),
@@ -796,19 +978,74 @@ pub(super) fn open_desktop_tun(
     ] {
         let mut cmd = std::process::Command::new("route");
         cmd.creation_flags(CREATE_NO_WINDOW);
-        cmd.args(["add", dest, "mask", mask, "172.19.0.2", "metric", "5"]);
+        cmd.args(["add", dest, "mask", mask, "172.19.0.2", "metric", "1"]);
         if let Some(idx) = tun_ifindex {
             cmd.args(["IF", &idx.to_string()]);
         }
         let ok = cmd.status().map(|s| s.success()).unwrap_or(false);
         if ok {
-            cleanup.added_routes.push(WindowsAddedRoute {
+            cleanup.added_routes.push(WindowsAddedRoute::V4 {
                 dest: dest.to_string(),
                 mask: mask.to_string(),
                 gateway: "172.19.0.2".to_string(),
             });
         } else if required {
             return Err(format!("添加 Windows Wintun 路由 {dest}/{mask} 失败"));
+        }
+    }
+
+    // 5c. Global Unicast IPv6 (`2000::/3`) + FakeIPv6 (`fc00::/18`) routes on Wintun so dual-stack
+    // ISP networks (e.g. China Telecom/Unicom/Mobile `240e:`/`2408:`/`2409:`) NEVER leak real IPv6
+    // outside TUN while preserving LAN `fe80::/10` NDP and `::1/128` loopback untouched.
+    let tun_v6_iface = tun_ifindex
+        .map(|i| i.to_string())
+        .unwrap_or_else(|| WINTUN_ADAPTER_NAME.to_string());
+    for prefix in ["2000::/3", "fc00::/18"] {
+        let onlink_ok = std::process::Command::new("netsh")
+            .creation_flags(CREATE_NO_WINDOW)
+            .args([
+                "interface",
+                "ipv6",
+                "add",
+                "route",
+                &format!("prefix={prefix}"),
+                &format!("interface={tun_v6_iface}"),
+                "metric=1",
+                "store=active",
+            ])
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if onlink_ok {
+            cleanup.added_routes.push(WindowsAddedRoute::V6 {
+                prefix: prefix.to_string(),
+                interface: tun_v6_iface.clone(),
+                nexthop: None,
+            });
+        } else {
+            let gw_ok = std::process::Command::new("netsh")
+                .creation_flags(CREATE_NO_WINDOW)
+                .args([
+                    "interface",
+                    "ipv6",
+                    "add",
+                    "route",
+                    &format!("prefix={prefix}"),
+                    &format!("interface={tun_v6_iface}"),
+                    "nexthop=fdfe:dcba:9876::2",
+                    "metric=1",
+                    "store=active",
+                ])
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false);
+            if gw_ok {
+                cleanup.added_routes.push(WindowsAddedRoute::V6 {
+                    prefix: prefix.to_string(),
+                    interface: tun_v6_iface.clone(),
+                    nexthop: Some("fdfe:dcba:9876::2".to_string()),
+                });
+            }
         }
     }
 
@@ -953,6 +1190,18 @@ Network Destination        Netmask          Gateway       Interface  Metric
                 gateway: "192.168.1.1".to_string(),
                 ifindex: 0,
             })
+        );
+        assert_eq!(
+            parse_windows_ps_default_route_v6("fe80::1%12 12\r\n"),
+            Some(WindowsDefaultRoute {
+                gateway: "fe80::1".to_string(),
+                ifindex: 12,
+            })
+        );
+        assert_eq!(parse_windows_ps_default_route_v6(":: 0\r\n"), None);
+        assert_eq!(
+            parse_windows_ps_default_route_v6("fdfe:dcba:9876::2 44\r\n"),
+            None
         );
     }
 }

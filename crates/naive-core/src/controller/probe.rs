@@ -33,15 +33,19 @@ impl EngineController {
             match &*guard {
                 Some(sess) => (
                     sess.ctx.upstream.active_socks(),
-                    sess.ctx.cfg.uot_version,
+                    sess.ctx.upstream.active_uot_version(),
                     sess.ctx.so_mark,
                     sess.ctx.outbound_ifindex,
                 ),
                 None => {
                     let c = self.config();
+                    let uot = c
+                        .active_node()
+                        .map(|n| n.uot_version)
+                        .unwrap_or(c.uot_version);
                     (
                         format!("127.0.0.1:{}", c.primary_socks_port),
-                        c.uot_version,
+                        uot,
                         0,
                         0,
                     )
@@ -72,10 +76,18 @@ impl EngineController {
             };
         };
 
-        // Reuse active tunnel if already running on this node
+        // Reuse active tunnel's ACTUAL bound loopback port if already running on this node
         if let Some(active) = cfg.active_node() {
-            if active.id == node.id && self.is_running_sync() {
-                return probe_socks_tcp(&format!("127.0.0.1:{}", cfg.primary_socks_port)).await;
+            if active.id == node.id {
+                let live_primary_socks = {
+                    let guard = self.session.lock().unwrap();
+                    guard
+                        .as_ref()
+                        .map(|sess| sess.ctx.upstream.primary_socks.clone())
+                };
+                if let Some(socks) = live_primary_socks {
+                    return probe_socks_tcp(&socks).await;
+                }
             }
         }
 

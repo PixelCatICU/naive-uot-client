@@ -392,6 +392,7 @@ async fn test_tun_stack_udp_dns_interception_and_ipv6_packet_builder() {
         logs,
         so_mark: 0,
         outbound_ifindex: 0,
+        mixed_listen_port: 0,
     });
 
     let (in_tx, in_rx) = mpsc::channel(32);
@@ -444,11 +445,11 @@ fn build_ipv4_tcp_packet(
 ) -> Vec<u8> {
     fn cksum(data: &[u8]) -> u16 {
         let mut sum = 0u32;
-        let mut chunks = data.chunks_exact(2);
-        for c in &mut chunks {
-            sum += u16::from_be_bytes([c[0], c[1]]) as u32;
+        let (chunks, rem) = data.as_chunks::<2>();
+        for c in chunks {
+            sum += u16::from_be_bytes(*c) as u32;
         }
-        if let Some(&last) = chunks.remainder().first() {
+        if let Some(&last) = rem.first() {
             sum += (last as u32) << 8;
         }
         while (sum >> 16) != 0 {
@@ -500,11 +501,11 @@ fn build_ipv6_tcp_syn(
 ) -> Vec<u8> {
     fn cksum(data: &[u8]) -> u16 {
         let mut sum = 0u32;
-        let mut chunks = data.chunks_exact(2);
-        for c in &mut chunks {
-            sum += u16::from_be_bytes([c[0], c[1]]) as u32;
+        let (chunks, rem) = data.as_chunks::<2>();
+        for c in chunks {
+            sum += u16::from_be_bytes(*c) as u32;
         }
-        if let Some(&last) = chunks.remainder().first() {
+        if let Some(&last) = rem.first() {
             sum += (last as u32) << 8;
         }
         while (sum >> 16) != 0 {
@@ -615,6 +616,7 @@ async fn test_tun_stack_smoltcp_anyip_tcp_handshake_and_echo_v4_and_v6() {
         logs,
         so_mark: 0,
         outbound_ifindex: 0,
+        mixed_listen_port: 0,
     });
 
     let (in_tx, in_rx) = mpsc::channel(64);
@@ -904,6 +906,7 @@ async fn test_mixed_inbound_http_socks5_and_fakeip_anti_ssrf() {
         logs,
         so_mark: 0,
         outbound_ifindex: 0,
+        mixed_listen_port: 0,
     });
 
     let mixed_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

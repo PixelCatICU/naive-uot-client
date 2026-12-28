@@ -225,7 +225,7 @@ pub(crate) fn wire_update_and_settings_callbacks(
             let w2 = w.clone();
             let c2 = c.clone();
             r.spawn(async move {
-                let cfg = c2.config();
+                let cfg = c2.effective_config();
                 let res = check_versions(&cfg, c2.naive_version(), c2.is_running_sync()).await;
                 let info = format!(
                     "平台: {} | 客户端: {} → 最新 {} | Naive 内核: {} → 最新 {}",
@@ -267,7 +267,7 @@ pub(crate) fn wire_update_and_settings_callbacks(
                 let _guard = AtomicResetGuard(uc2);
                 #[cfg(not(target_os = "android"))]
                 let msg = {
-                    let cfg = c2.config();
+                    let cfg = c2.effective_config();
                     match naive_core::updater::update_desktop_naive_binary(
                         &cfg,
                         c2.data_dir(),
@@ -331,7 +331,7 @@ pub(crate) fn wire_update_and_settings_callbacks(
                 let _guard = AtomicResetGuard(ua2);
                 #[cfg(not(target_os = "android"))]
                 let msg = {
-                    let cfg = c2.config();
+                    let cfg = c2.effective_config();
                     match naive_core::updater::download_and_stage_desktop_app_update(
                         &cfg,
                         c2.data_dir(),
@@ -389,7 +389,7 @@ pub(crate) fn wire_update_and_settings_callbacks(
                 };
                 #[cfg(target_os = "android")]
                 let msg = {
-                    let cfg = c2.config();
+                    let cfg = c2.effective_config();
                     let res = check_versions(&cfg, c2.naive_version(), c2.is_running_sync()).await;
                     let url = if res.app_download_url.is_empty() {
                         format!(
