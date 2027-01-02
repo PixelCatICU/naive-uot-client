@@ -1,5 +1,5 @@
 import { Palette, ScrollView } from "std-widgets.slint";
-import { NodeRow, RuleRow, StudioTheme } from "./theme.slint";
+import { NodeRow, RuleRow, SpeedSample, StudioTheme } from "./theme.slint";
 import {
     IconClose,
     IconPlus,
@@ -15,7 +15,7 @@ import { ConfigTab } from "./tabs/config.slint";
 import { DataTab } from "./tabs/data.slint";
 import { SettingsTab } from "./tabs/settings.slint";
 
-export { NodeRow, RuleRow }
+export { NodeRow, RuleRow, SpeedSample }
 
 // ================= MAIN WINDOW =================
 
@@ -71,13 +71,18 @@ export component MainWindow inherits Window {
     in-out property <string> proxy-mode: "系统代理 (免提权)";
     in-out property <string> traffic-summary: "↑ 0 B   ↓ 0 B";
     in-out property <string> conn-summary: "TCP: 0  |  UDP: 0  |  时长: 0s";
+    in-out property <string> live-down-val: "0";
+    in-out property <string> live-down-unit: "B/s";
+    in-out property <string> live-up-val: "0";
+    in-out property <string> live-up-unit: "B/s";
+    in-out property <[SpeedSample]> speed-samples: [];
     in-out property <string> stat-upload: "0 B";
     in-out property <string> stat-download: "0 B";
     in-out property <string> stat-conns: "TCP 0 · UDP 0";
     in-out property <string> stat-uptime: "0s";
     in-out property <string> rule-summary: "大陆域名: 0 | IP: 0/0 | GFWList: 0 | 广告: 0";
     in-out property <string> naive-version: "检测中...";
-    in-out property <string> app-version: "v1.1.5";
+    in-out property <string> app-version: "v1.1.7";
     in-out property <string> probe-cn: "未测";
     in-out property <string> probe-tcp: "未测";
     in-out property <string> probe-uot: "未测";
@@ -227,8 +232,10 @@ export component MainWindow inherits Window {
                     Rectangle {
                         width: 30px;
                         height: 30px;
-                        border-radius: 7px;
-                        background: scan-ta.has-hover ? StudioTheme.card-hover : transparent;
+                        border-radius: 3px;
+                        border-width: 1px;
+                        border-color: scan-ta.has-hover ? StudioTheme.accent-border : StudioTheme.border;
+                        background: scan-ta.has-hover ? StudioTheme.card-hover : StudioTheme.card;
                         scan-ta := TouchArea {
                             clicked => {
                                 if root.is-android {
@@ -254,15 +261,31 @@ export component MainWindow inherits Window {
                     }
                 }
 
-                Text {
-                    text: StudioTheme.tab-title(root.active-tab);
-                    color: StudioTheme.text-primary;
-                    font-size: 14px;
-                    font-weight: 700;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
+                HorizontalLayout {
                     horizontal-stretch: 1;
-                    overflow: elide;
+                    alignment: center;
+                    spacing: 6px;
+
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: 6px;
+                            height: 6px;
+                            border-radius: 1px;
+                            background: root.proxy-running ? StudioTheme.green : StudioTheme.text-tertiary;
+                        }
+                    }
+
+                    Text {
+                        text: StudioTheme.tab-title(root.active-tab);
+                        color: StudioTheme.text-primary;
+                        font-size: 13px;
+                        font-weight: 700;
+                        letter-spacing: 1px;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
                 }
 
                 VerticalLayout {
@@ -270,8 +293,10 @@ export component MainWindow inherits Window {
                     Rectangle {
                         width: 30px;
                         height: 30px;
-                        border-radius: 7px;
-                        background: plus-ta.has-hover ? StudioTheme.card-hover : transparent;
+                        border-radius: 3px;
+                        border-width: 1px;
+                        border-color: plus-ta.has-hover ? StudioTheme.accent-border : StudioTheme.border;
+                        background: plus-ta.has-hover ? StudioTheme.card-hover : StudioTheme.card;
                         plus-ta := TouchArea {
                             clicked => {
                                 root.active-tab = 0;
@@ -320,49 +345,62 @@ export component MainWindow inherits Window {
                     padding-bottom: 10px;
                     spacing: 3px;
 
-                    // Compact Brand Lockup
+                    // Industrial Brand Lockup
                     HorizontalLayout {
                         padding-left: 3px;
                         padding-right: 2px;
-                        padding-bottom: 9px;
+                        padding-bottom: 10px;
                         spacing: 8px;
 
                         VerticalLayout {
                             alignment: center;
-                            Image {
-                                source: @image-url("../../../assets/icons/app-icon-128.png");
-                                width: 24px;
-                                height: 24px;
+                            Rectangle {
+                                width: 26px;
+                                height: 26px;
+                                border-radius: 3px;
+                                border-width: 1px;
+                                border-color: StudioTheme.border;
+                                background: StudioTheme.card;
+                                clip: true;
+                                Image {
+                                    x: 1px;
+                                    y: 1px;
+                                    source: @image-url("../../../assets/icons/app-icon-128.png");
+                                    width: 24px;
+                                    height: 24px;
+                                }
                             }
                         }
                         VerticalLayout {
                             horizontal-stretch: 1;
                             min-width: 0px;
                             alignment: center;
-                            spacing: 1px;
+                            spacing: 2px;
                             Text {
-                                text: "Naive UoT";
+                                text: "NAIVE UOT";
                                 color: StudioTheme.text-primary;
                                 font-size: 11.5px;
                                 font-weight: 700;
+                                letter-spacing: 0.8px;
                                 overflow: elide;
                             }
                             HorizontalLayout {
-                                spacing: 4px;
+                                spacing: 5px;
                                 VerticalLayout {
                                     alignment: center;
                                     Rectangle {
-                                        width: 5.5px;
-                                        height: 5.5px;
-                                        border-radius: 2.75px;
+                                        width: 6px;
+                                        height: 6px;
+                                        border-radius: 1px;
                                         background: root.proxy-running ? StudioTheme.green : StudioTheme.text-tertiary;
                                     }
                                 }
                                 Text {
-                                    text: root.proxy-running ? "已连接" : "未连接";
+                                    text: root.proxy-running ? "ONLINE" : "STANDBY";
                                     color: root.proxy-running ? StudioTheme.green : StudioTheme.text-secondary;
-                                    font-size: 10.5px;
-                                    font-weight: 500;
+                                    font-size: 9.5px;
+                                    font-weight: 700;
+                                    letter-spacing: 0.5px;
                                     vertical-alignment: center;
                                     horizontal-stretch: 1;
                                     overflow: elide;
@@ -370,6 +408,12 @@ export component MainWindow inherits Window {
                             }
                         }
                     }
+
+                    Rectangle {
+                        height: 1px;
+                        background: StudioTheme.divider;
+                    }
+                    Rectangle { height: 4px; }
 
                     SidebarNavItem {
                         label: "首页";
@@ -401,7 +445,7 @@ export component MainWindow inherits Window {
 
                     Rectangle { vertical-stretch: 1; }
 
-                    // Ultra-compact Sidebar Footer
+                    // Compact Sidebar Footer
                     Rectangle {
                         height: 1px;
                         background: StudioTheme.divider;
@@ -423,7 +467,7 @@ export component MainWindow inherits Window {
                             text: root.app-version + " · " + root.naive-version;
                             color: StudioTheme.text-tertiary;
                             font-size: 9.5px;
-                            font-weight: 500;
+                            font-weight: 600;
                             horizontal-alignment: center;
                             overflow: elide;
                         }
@@ -443,7 +487,7 @@ export component MainWindow inherits Window {
                 horizontal-stretch: 1;
                 min-width: 0px;
 
-                // Sleek 40px Desktop Unified Toolbar
+                // Crisp 40px Desktop Unified Toolbar
                 if !root.compact: Rectangle {
                     height: 40px;
                     background: StudioTheme.toolbar;
@@ -454,10 +498,11 @@ export component MainWindow inherits Window {
                         spacing: 8px;
 
                         Text {
-                            text: root.active-tab == 0 ? "首页" : StudioTheme.tab-title(root.active-tab);
+                            text: root.active-tab == 0 ? "HOME" : StudioTheme.tab-title(root.active-tab);
                             color: StudioTheme.text-primary;
-                            font-size: 13.5px;
+                            font-size: 12.5px;
                             font-weight: 700;
+                            letter-spacing: 0.8px;
                             vertical-alignment: center;
                             horizontal-stretch: 0;
                         }
@@ -466,8 +511,9 @@ export component MainWindow inherits Window {
                             horizontal-stretch: 0;
                             MiniBadge {
                                 label: root.proxy-mode;
-                                text-color: StudioTheme.text-secondary;
+                                text-color: StudioTheme.badge-neutral-text;
                                 bg-color: StudioTheme.badge-neutral;
+                                border-color: StudioTheme.border;
                             }
                         }
                         Rectangle {
@@ -532,15 +578,24 @@ export component MainWindow inherits Window {
                         padding-bottom: root.compact ? 14px : 16px;
                         spacing: 10px;
 
-                        // Dismissible Toast Banner
+                        // Dismissible InsetReadoutBar-style Toast Banner
                         if root.toast-message != "": Rectangle {
                             background: StudioTheme.toast-bg;
-                            border-radius: 8px;
+                            border-radius: 3px;
                             border-width: 1px;
                             border-color: StudioTheme.accent-border;
+                            clip: true;
+
+                            Rectangle {
+                                x: 0px;
+                                y: 0px;
+                                width: 2px;
+                                height: parent.height;
+                                background: StudioTheme.green;
+                            }
 
                             HorizontalLayout {
-                                padding-left: 10px;
+                                padding-left: 11px;
                                 padding-right: 6px;
                                 padding-top: 6px;
                                 padding-bottom: 6px;
@@ -558,7 +613,7 @@ export component MainWindow inherits Window {
                                 Rectangle {
                                     width: 22px;
                                     height: 22px;
-                                    border-radius: 5px;
+                                    border-radius: 3px;
                                     background: toast-ta.has-hover ? StudioTheme.card-hover : transparent;
                                     toast-ta := TouchArea {
                                         clicked => { root.toast-message = ""; }
@@ -576,9 +631,16 @@ export component MainWindow inherits Window {
                             compact: root.compact;
                             is-android: root.is-android;
                             proxy-running: root.proxy-running;
+                            proxy-mode: root.proxy-mode;
                             active-node-label: root.active-node-label;
                             failover-label: root.failover-label;
                             traffic-summary: root.traffic-summary;
+                            stat-conns: root.stat-conns;
+                            live-down-val: root.live-down-val;
+                            live-down-unit: root.live-down-unit;
+                            live-up-val: root.live-up-val;
+                            live-up-unit: root.live-up-unit;
+                            speed-samples: root.speed-samples;
                             routing-mode-idx <=> root.routing-mode-idx;
                             qr-visible <=> root.qr-visible;
                             qr-title: root.qr-title;

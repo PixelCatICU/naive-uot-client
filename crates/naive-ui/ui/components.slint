@@ -1,6 +1,6 @@
-import { IconPaths, StudioTheme } from "./theme.slint";
+import { IconPaths, SpeedSample, StudioTheme } from "./theme.slint";
 
-// ================= CRISP SF-STYLE MONOCHROME STROKE ICONS =================
+// ================= CRISP MONOCHROME STROKE ICONS =================
 
 export component IconHome inherits Rectangle {
     in property <color> tint: StudioTheme.text-secondary;
@@ -232,7 +232,7 @@ export component IconInfoCircle inherits Rectangle {
 
     width: 26px;
     height: 26px;
-    border-radius: 13px;
+    border-radius: 3px;
     background: ta.has-hover ? StudioTheme.accent-soft : transparent;
 
     ta := TouchArea {
@@ -244,9 +244,9 @@ export component IconInfoCircle inherits Rectangle {
         y: 4px;
         width: 18px;
         height: 18px;
-        border-radius: 9px;
-        border-width: 1.35px;
-        border-color: root.active ? StudioTheme.accent : StudioTheme.text-secondary;
+        border-radius: 3px;
+        border-width: 1px;
+        border-color: root.active ? StudioTheme.accent : StudioTheme.btn-border;
         background: root.active ? StudioTheme.accent : transparent;
 
         Path {
@@ -268,31 +268,183 @@ export component RadioDot inherits Rectangle {
     in property <bool> selected: false;
     width: 15px;
     height: 15px;
-    border-radius: 7.5px;
+    border-radius: 3px;
     border-width: 1.5px;
-    border-color: root.selected ? StudioTheme.accent : StudioTheme.radio-off;
-    background: root.selected ? StudioTheme.accent : transparent;
+    border-color: root.selected ? StudioTheme.green : StudioTheme.radio-off;
+    background: root.selected ? StudioTheme.green : transparent;
 
     if root.selected: Rectangle {
         x: 4.5px;
         y: 4.5px;
         width: 6px;
         height: 6px;
-        border-radius: 3px;
-        background: StudioTheme.accent-fg;
+        border-radius: 1px;
+        background: StudioTheme.switch-knob-on;
     }
 }
 
-// ================= MACOS NATIVE PRIMITIVES =================
+// ================= U60 INDUSTRIAL TELEMETRY PRIMITIVES =================
+
+export component InsetReadoutBar inherits Rectangle {
+    in property <string> text;
+    in property <string> trailing: "";
+    in property <color> accent-color: StudioTheme.green;
+    in property <color> text-color: StudioTheme.text-secondary;
+
+    min-height: max(26px, content.preferred-height);
+    background: StudioTheme.card-inset;
+    border-radius: 2px;
+    clip: true;
+
+    Rectangle {
+        x: 0px;
+        y: 0px;
+        width: 2px;
+        height: parent.height;
+        background: root.accent-color;
+    }
+
+    content := HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        padding-top: 5px;
+        padding-bottom: 5px;
+        spacing: 8px;
+
+        Text {
+            text: root.text;
+            color: root.text-color;
+            font-size: 11px;
+            font-weight: 500;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+            min-width: 0px;
+            wrap: word-wrap;
+        }
+
+        if root.trailing != "": Text {
+            text: root.trailing;
+            color: StudioTheme.text-tertiary;
+            font-size: 10px;
+            font-weight: 600;
+            vertical-alignment: center;
+            horizontal-stretch: 0;
+        }
+    }
+}
+
+export component SignalBars inherits HorizontalLayout {
+    in property <int> lit: 0; // 0..=6
+    in property <color> tone: StudioTheme.green;
+
+    property <color> off-color: StudioTheme.dark ? StudioTheme.dot-off : StudioTheme.border;
+
+    spacing: 2px;
+    height: 11px;
+    horizontal-stretch: 0;
+    alignment: center;
+
+    Rectangle { width: 3px; height: 11px; border-radius: 1px; background: root.lit >= 1 ? root.tone : root.off-color; }
+    Rectangle { width: 3px; height: 11px; border-radius: 1px; background: root.lit >= 2 ? root.tone : root.off-color; }
+    Rectangle { width: 3px; height: 11px; border-radius: 1px; background: root.lit >= 3 ? root.tone : root.off-color; }
+    Rectangle { width: 3px; height: 11px; border-radius: 1px; background: root.lit >= 4 ? root.tone : root.off-color; }
+    Rectangle { width: 3px; height: 11px; border-radius: 1px; background: root.lit >= 5 ? root.tone : root.off-color; }
+    Rectangle { width: 3px; height: 11px; border-radius: 1px; background: root.lit >= 6 ? root.tone : root.off-color; }
+}
+
+export component SegmentedGauge inherits HorizontalLayout {
+    in property <int> lit: 0; // 0..=28
+    in property <color> tone: StudioTheme.green;
+
+    property <color> off-color: StudioTheme.dark ? StudioTheme.dot-off : StudioTheme.border;
+
+    spacing: 2px;
+    height: 12px;
+    horizontal-stretch: 0;
+    alignment: start;
+
+    for idx in 28: Rectangle {
+        width: 3px;
+        height: 12px;
+        border-radius: 1px;
+        background: idx < root.lit ? root.tone : root.off-color;
+    }
+}
+
+export component DotMatrixGraph inherits Rectangle {
+    in property <[SpeedSample]> samples: [];
+    in property <length> graph-height: 58px;
+
+    height: root.graph-height;
+    background: StudioTheme.screen-bg;
+    border-radius: 3px;
+    border-width: 1px;
+    border-color: StudioTheme.border;
+    clip: true;
+
+    pure function dot-color(row: int, down: int, up: int) -> color {
+        if up > 0 && row == up - 1 { return StudioTheme.blue; }
+        if down > 0 && row == down - 1 { return StudioTheme.green; }
+        if row < down { return StudioTheme.green-dim; }
+        if row < up { return #2c496e; }
+        return StudioTheme.dot-off;
+    }
+
+    if root.samples.length == 0: HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        padding-top: 6px;
+        padding-bottom: 6px;
+        spacing: 4px;
+
+        for i in 24: VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 2px;
+
+            Rectangle { vertical-stretch: 1; border-radius: 1px; background: StudioTheme.dot-off; }
+            Rectangle { vertical-stretch: 1; border-radius: 1px; background: StudioTheme.dot-off; }
+            Rectangle { vertical-stretch: 1; border-radius: 1px; background: StudioTheme.dot-off; }
+            Rectangle { vertical-stretch: 1; border-radius: 1px; background: StudioTheme.dot-off; }
+            Rectangle { vertical-stretch: 1; border-radius: 1px; background: StudioTheme.dot-off; }
+            Rectangle { vertical-stretch: 1; border-radius: 1px; background: StudioTheme.dot-off; }
+            Rectangle { vertical-stretch: 1; border-radius: 1px; background: StudioTheme.dot-off; }
+            Rectangle { vertical-stretch: 1; border-radius: 1px; background: StudioTheme.dot-off; }
+        }
+    }
+
+    if root.samples.length > 0: HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        padding-top: 6px;
+        padding-bottom: 6px;
+        spacing: 4px;
+
+        for sample in root.samples: VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 2px;
+
+            Rectangle { vertical-stretch: 1; border-radius: 1px; background: root.dot-color(7, sample.down-level, sample.up-level); }
+            Rectangle { vertical-stretch: 1; border-radius: 1px; background: root.dot-color(6, sample.down-level, sample.up-level); }
+            Rectangle { vertical-stretch: 1; border-radius: 1px; background: root.dot-color(5, sample.down-level, sample.up-level); }
+            Rectangle { vertical-stretch: 1; border-radius: 1px; background: root.dot-color(4, sample.down-level, sample.up-level); }
+            Rectangle { vertical-stretch: 1; border-radius: 1px; background: root.dot-color(3, sample.down-level, sample.up-level); }
+            Rectangle { vertical-stretch: 1; border-radius: 1px; background: root.dot-color(2, sample.down-level, sample.up-level); }
+            Rectangle { vertical-stretch: 1; border-radius: 1px; background: root.dot-color(1, sample.down-level, sample.up-level); }
+            Rectangle { vertical-stretch: 1; border-radius: 1px; background: root.dot-color(0, sample.down-level, sample.up-level); }
+        }
+    }
+}
 
 export component MacSwitch inherits Rectangle {
     in-out property <bool> checked: false;
     in property <bool> controlled: false;
     callback toggled(bool);
 
-    width: 38px;
-    height: 21px;
-    border-radius: 10.5px;
+    width: 42px;
+    height: 22px;
+    border-radius: 3px;
+    border-width: 1px;
+    border-color: root.checked ? StudioTheme.green : StudioTheme.accent-border;
     background: root.checked ? StudioTheme.green : StudioTheme.switch-off;
     animate background { duration: 150ms; easing: ease-in-out; }
 
@@ -308,14 +460,12 @@ export component MacSwitch inherits Rectangle {
     }
 
     Rectangle {
-        y: 2px;
-        x: root.checked ? 19px : 2px;
-        width: 17px;
-        height: 17px;
-        border-radius: 8.5px;
-        background: #ffffff;
-        border-width: 0.5px;
-        border-color: #00000024;
+        y: 3px;
+        x: root.checked ? 23px : 3px;
+        width: 16px;
+        height: 16px;
+        border-radius: 2px;
+        background: root.checked ? StudioTheme.switch-knob-on : StudioTheme.switch-knob-off;
         animate x { duration: 150ms; easing: ease-in-out; }
     }
 }
@@ -323,7 +473,7 @@ export component MacSwitch inherits Rectangle {
 export component GroupedCard inherits Rectangle {
     vertical-stretch: 0;
     background: StudioTheme.card;
-    border-radius: 9px;
+    border-radius: 4px;
     border-width: 1px;
     border-color: StudioTheme.border;
     clip: true;
@@ -344,19 +494,41 @@ export component Hairline inherits Rectangle {
 }
 
 export component SectionHeader inherits HorizontalLayout {
+    in property <string> index: "";
     in property <string> title;
-    padding-left: 3px;
-    padding-right: 3px;
-    padding-top: 1px;
+    in property <string> meta: "";
+
+    padding-left: 2px;
+    padding-right: 2px;
+    padding-top: 2px;
+    spacing: 6px;
+
+    if root.index != "": Text {
+        text: root.index;
+        color: StudioTheme.text-tertiary;
+        font-size: 10.5px;
+        font-weight: 700;
+        vertical-alignment: center;
+        horizontal-stretch: 0;
+    }
 
     Text {
         text: root.title;
         color: StudioTheme.text-secondary;
-        font-size: 11.5px;
-        font-weight: 600;
+        font-size: 11px;
+        font-weight: 700;
         vertical-alignment: center;
         horizontal-stretch: 1;
         overflow: elide;
+    }
+
+    if root.meta != "": Text {
+        text: root.meta;
+        color: StudioTheme.text-tertiary;
+        font-size: 10.5px;
+        font-weight: 500;
+        vertical-alignment: center;
+        horizontal-stretch: 0;
     }
 }
 
@@ -370,7 +542,7 @@ export component MacButton inherits Rectangle {
 
     height: root.small ? 26px : 31px;
     min-width: 0px;
-    border-radius: root.small ? 6px : 7px;
+    border-radius: root.small ? 3px : 4px;
     border-width: root.primary ? 0px : 1px;
     border-color: root.danger ? StudioTheme.red-border : StudioTheme.btn-border;
     opacity: root.enabled ? 1.0 : 0.45;
@@ -407,17 +579,19 @@ export component MiniBadge inherits Rectangle {
 
     height: 18px;
     horizontal-stretch: 0;
-    border-radius: 5px;
+    border-radius: 2px;
+    border-width: 1px;
+    border-color: StudioTheme.border;
     background: root.bg-color;
 
     HorizontalLayout {
-        padding-left: 6px;
-        padding-right: 6px;
+        padding-left: 5px;
+        padding-right: 5px;
         Text {
             text: root.label;
             color: root.text-color;
-            font-size: 10px;
-            font-weight: 600;
+            font-size: 9.5px;
+            font-weight: 700;
             vertical-alignment: center;
             horizontal-alignment: center;
         }
@@ -433,7 +607,7 @@ export component MacSegmentItem inherits Rectangle {
     height: root.tiny ? 20px : 24px;
     min-width: 0px;
     horizontal-stretch: 1;
-    border-radius: root.tiny ? 5px : 6px;
+    border-radius: 2px;
     background: root.active ? StudioTheme.segment-active : (ta.has-hover ? StudioTheme.card-hover : transparent);
     border-width: root.active ? 1px : 0px;
     border-color: StudioTheme.segment-active-border;
@@ -446,7 +620,7 @@ export component MacSegmentItem inherits Rectangle {
         text: root.label;
         color: root.active ? StudioTheme.text-primary : StudioTheme.text-secondary;
         font-size: root.tiny ? 10px : 11.5px;
-        font-weight: root.active ? 600 : 500;
+        font-weight: root.active ? 700 : 500;
         horizontal-alignment: center;
         vertical-alignment: center;
         overflow: elide;
@@ -458,8 +632,10 @@ export component ThemeSwitcher inherits Rectangle {
     in property <bool> tiny: false;
     callback select-mode(int);
 
-    height: root.tiny ? 24px : 28px;
-    border-radius: root.tiny ? 6px : 7px;
+    height: root.tiny ? 26px : 30px;
+    border-radius: 4px;
+    border-width: 1px;
+    border-color: StudioTheme.border;
     background: StudioTheme.segment-track;
 
     HorizontalLayout {
@@ -547,15 +723,26 @@ export component SidebarNavItem inherits Rectangle {
     callback clicked;
 
     height: 30px;
-    border-radius: 6px;
+    border-radius: 3px;
     background: root.active ? StudioTheme.accent-soft : (ta.has-hover ? StudioTheme.sidebar-hover : transparent);
+    border-width: root.active ? 1px : 0px;
+    border-color: StudioTheme.border;
+    clip: true;
 
     ta := TouchArea {
         clicked => { root.clicked(); }
     }
 
+    if root.active: Rectangle {
+        x: 0px;
+        y: 4px;
+        width: 2px;
+        height: parent.height - 8px;
+        background: StudioTheme.green;
+    }
+
     HorizontalLayout {
-        padding-left: 8px;
+        padding-left: 9px;
         padding-right: 8px;
         spacing: 8px;
 
@@ -571,7 +758,7 @@ export component SidebarNavItem inherits Rectangle {
             text: root.label;
             color: root.active ? StudioTheme.sidebar-active-text : StudioTheme.text-primary;
             font-size: 12.5px;
-            font-weight: root.active ? 600 : 500;
+            font-weight: root.active ? 700 : 500;
             vertical-alignment: center;
             horizontal-stretch: 1;
             overflow: elide;
@@ -593,25 +780,33 @@ export component MobileTabItem inherits Rectangle {
         clicked => { root.clicked(); }
     }
 
+    if root.active: Rectangle {
+        x: 12px;
+        y: 0px;
+        width: max(0px, parent.width - 24px);
+        height: 2px;
+        background: StudioTheme.green;
+    }
+
     VerticalLayout {
         alignment: center;
         spacing: 2px;
-        padding-top: 5px;
+        padding-top: 6px;
         padding-bottom: 5px;
 
         HorizontalLayout {
             alignment: center;
-            if root.icon-kind == 0: IconHome { width: 18px; height: 18px; tint: root.active ? StudioTheme.accent : StudioTheme.text-secondary; }
-            if root.icon-kind == 1: IconSliders { width: 18px; height: 18px; tint: root.active ? StudioTheme.accent : StudioTheme.text-secondary; }
-            if root.icon-kind == 2: IconPulse { width: 18px; height: 18px; tint: root.active ? StudioTheme.accent : StudioTheme.text-secondary; }
-            if root.icon-kind == 3: IconGear { width: 18px; height: 18px; tint: root.active ? StudioTheme.accent : StudioTheme.text-secondary; }
+            if root.icon-kind == 0: IconHome { width: 17px; height: 17px; tint: root.active ? StudioTheme.accent : StudioTheme.text-secondary; }
+            if root.icon-kind == 1: IconSliders { width: 17px; height: 17px; tint: root.active ? StudioTheme.accent : StudioTheme.text-secondary; }
+            if root.icon-kind == 2: IconPulse { width: 17px; height: 17px; tint: root.active ? StudioTheme.accent : StudioTheme.text-secondary; }
+            if root.icon-kind == 3: IconGear { width: 17px; height: 17px; tint: root.active ? StudioTheme.accent : StudioTheme.text-secondary; }
         }
 
         Text {
             text: root.label;
             color: root.active ? StudioTheme.accent : StudioTheme.text-secondary;
             font-size: 10px;
-            font-weight: root.active ? 600 : 500;
+            font-weight: root.active ? 700 : 500;
             horizontal-alignment: center;
             overflow: elide;
         }
@@ -623,9 +818,18 @@ export component StatTile inherits GroupedCard {
     in property <string> value;
     in property <string> sub: "";
     in property <color> value-color: StudioTheme.text-primary;
+    in property <color> accent-color: transparent;
 
     min-width: 0px;
     horizontal-stretch: 1;
+
+    if root.accent-color != transparent: Rectangle {
+        x: 0px;
+        y: 0px;
+        width: 2px;
+        height: parent.height;
+        background: root.accent-color;
+    }
 
     VerticalLayout {
         padding-left: 10px;
@@ -636,21 +840,21 @@ export component StatTile inherits GroupedCard {
         Text {
             text: root.label;
             color: StudioTheme.text-secondary;
-            font-size: 10.5px;
-            font-weight: 600;
+            font-size: 10px;
+            font-weight: 700;
             overflow: elide;
         }
         Text {
             text: root.value;
             color: root.value-color;
-            font-size: 13.5px;
+            font-size: 14px;
             font-weight: 700;
             overflow: elide;
         }
         if root.sub != "": Text {
             text: root.sub;
             color: StudioTheme.text-tertiary;
-            font-size: 10px;
+            font-size: 9.5px;
             overflow: elide;
         }
     }

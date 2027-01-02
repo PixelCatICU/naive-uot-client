@@ -11,8 +11,8 @@ android {
         applicationId = "icu.pixelcat.naiveuot"
         minSdk = 26
         targetSdk = 35
-        versionCode = 10106
-        versionName = "1.1.6"
+        versionCode = 10107
+        versionName = "1.1.7"
     }
 
     splits {

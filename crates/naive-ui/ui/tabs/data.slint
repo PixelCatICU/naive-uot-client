@@ -1,6 +1,15 @@
 import { ComboBox, TextEdit } from "std-widgets.slint";
 import { StudioTheme } from "../theme.slint";
-import { GroupedCard, Hairline, MacButton, MiniBadge, StatTile } from "../components.slint";
+import {
+    GroupedCard,
+    Hairline,
+    MacButton,
+    MiniBadge,
+    SectionHeader,
+    SegmentedGauge,
+    SignalBars,
+    StatTile,
+} from "../components.slint";
 
 export component DataTab inherits VerticalLayout {
     in property <bool> compact: false;
@@ -29,23 +38,50 @@ export component DataTab inherits VerticalLayout {
     callback switch-log-tab(int);
     callback clear-logs();
 
+    property <int> probe-gauge-lit:
+        (root.probe-cn-level == 2 ? 9 : (root.probe-cn-level == 3 ? 5 : (root.probe-cn-level == 4 ? 1 : 0)))
+        + (root.probe-tcp-level == 2 ? 9 : (root.probe-tcp-level == 3 ? 5 : (root.probe-tcp-level == 4 ? 1 : 0)))
+        + (root.probe-uot-level == 2 ? 10 : (root.probe-uot-level == 3 ? 5 : (root.probe-uot-level == 4 ? 1 : 0)));
+
+    property <color> probe-gauge-tone:
+        (root.probe-cn-level == 4 || root.probe-tcp-level == 4 || root.probe-uot-level == 4)
+            ? StudioTheme.red
+            : ((root.probe-cn-level == 3 || root.probe-tcp-level == 3 || root.probe-uot-level == 3)
+                ? StudioTheme.amber
+                : ((root.probe-cn-level == 2 || root.probe-tcp-level == 2 || root.probe-uot-level == 2)
+                    ? StudioTheme.green
+                    : StudioTheme.text-tertiary));
+
+    property <int> probe-ok-count:
+        ((root.probe-cn-level == 2 || root.probe-cn-level == 3) ? 1 : 0)
+        + ((root.probe-tcp-level == 2 || root.probe-tcp-level == 3) ? 1 : 0)
+        + ((root.probe-uot-level == 2 || root.probe-uot-level == 3) ? 1 : 0);
+
     alignment: start;
     spacing: 10px;
 
-    // 1. Compact 4-Tile Telemetry Strip (4-col desktop / 2x2 mobile)
+    // 1. [01] 实时遥测
+    SectionHeader {
+        index: "[01]";
+        title: "实时遥测";
+        meta: root.proxy-running ? "ACTIVE" : "STANDBY";
+    }
+
     if !root.compact: HorizontalLayout {
         spacing: 8px;
         StatTile {
             label: "上传流量 ↑";
             value: root.stat-upload;
             sub: root.proxy-running ? "通道活跃" : "待机";
-            value-color: StudioTheme.text-primary;
+            value-color: StudioTheme.blue;
+            accent-color: StudioTheme.blue;
         }
         StatTile {
             label: "下载流量 ↓";
             value: root.stat-download;
             sub: root.proxy-mode;
             value-color: StudioTheme.green;
+            accent-color: StudioTheme.green;
         }
         StatTile {
             label: "连接与时长";
@@ -57,6 +93,7 @@ export component DataTab inherits VerticalLayout {
             value: root.active-node-label;
             sub: root.failover-label + " · " + root.naive-version;
             value-color: root.naive-running ? StudioTheme.text-primary : StudioTheme.text-secondary;
+            accent-color: root.naive-running ? StudioTheme.green : StudioTheme.amber;
         }
     }
 
@@ -68,13 +105,15 @@ export component DataTab inherits VerticalLayout {
                 label: "上传流量 ↑";
                 value: root.stat-upload;
                 sub: root.proxy-running ? "通道活跃" : "待机";
-                value-color: StudioTheme.text-primary;
+                value-color: StudioTheme.blue;
+                accent-color: StudioTheme.blue;
             }
             StatTile {
                 label: "下载流量 ↓";
                 value: root.stat-download;
                 sub: root.proxy-mode;
                 value-color: StudioTheme.green;
+                accent-color: StudioTheme.green;
             }
         }
         HorizontalLayout {
@@ -89,91 +128,159 @@ export component DataTab inherits VerticalLayout {
                 value: root.active-node-label;
                 sub: root.failover-label + " · " + root.naive-version;
                 value-color: root.naive-running ? StudioTheme.text-primary : StudioTheme.text-secondary;
+                accent-color: root.naive-running ? StudioTheme.green : StudioTheme.amber;
             }
         }
     }
 
-    // 2. Compact Single-Card 3-Way Probe Strip (inline on desktop)
+    // 2. [02] 三路连通性诊断
+    SectionHeader {
+        index: "[02]";
+        title: "三路连通性诊断";
+        meta: root.probe-ok-count + "/3 PASS";
+    }
+
     if !root.compact: GroupedCard {
-        HorizontalLayout {
-            padding-left: 12px;
-            padding-right: 10px;
-            padding-top: 8px;
-            padding-bottom: 8px;
-            spacing: 10px;
-
-            VerticalLayout {
-                horizontal-stretch: 1;
-                min-width: 0px;
-                spacing: 3px;
-                Text {
-                    text: "国内直连";
-                    color: StudioTheme.text-secondary;
-                    font-size: 10.5px;
-                    font-weight: 600;
-                }
+        VerticalLayout {
+            Rectangle {
+                background: StudioTheme.card-inset;
                 HorizontalLayout {
-                    MiniBadge {
-                        label: root.probe-cn;
-                        text-color: StudioTheme.latency-color(root.probe-cn-level);
-                        bg-color: StudioTheme.latency-bg(root.probe-cn-level);
+                    padding-left: 12px;
+                    padding-right: 10px;
+                    padding-top: 7px;
+                    padding-bottom: 7px;
+                    spacing: 10px;
+
+                    Text {
+                        text: "HEALTH GAUGE";
+                        color: StudioTheme.text-tertiary;
+                        font-size: 9.5px;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                        horizontal-stretch: 0;
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 0;
+                        SegmentedGauge {
+                            lit: root.probe-gauge-lit;
+                            tone: root.probe-gauge-tone;
+                        }
                     }
                     Rectangle { horizontal-stretch: 1; background: transparent; }
-                }
-            }
-
-            Rectangle { width: 1px; background: StudioTheme.divider; }
-
-            VerticalLayout {
-                horizontal-stretch: 1;
-                min-width: 0px;
-                spacing: 3px;
-                Text {
-                    text: "代理 TCP";
-                    color: StudioTheme.text-secondary;
-                    font-size: 10.5px;
-                    font-weight: 600;
-                }
-                HorizontalLayout {
-                    MiniBadge {
-                        label: root.probe-tcp;
-                        text-color: StudioTheme.latency-color(root.probe-tcp-level);
-                        bg-color: StudioTheme.latency-bg(root.probe-tcp-level);
+                    VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 0;
+                        MacButton {
+                            label: "三路诊断";
+                            primary: true;
+                            small: true;
+                            clicked => { root.run-probe(); }
+                        }
                     }
-                    Rectangle { horizontal-stretch: 1; background: transparent; }
                 }
             }
+            Rectangle { height: 1px; background: StudioTheme.divider; }
 
-            Rectangle { width: 1px; background: StudioTheme.divider; }
+            HorizontalLayout {
+                padding-left: 12px;
+                padding-right: 12px;
+                padding-top: 9px;
+                padding-bottom: 9px;
+                spacing: 12px;
 
-            VerticalLayout {
-                horizontal-stretch: 1;
-                min-width: 0px;
-                spacing: 3px;
-                Text {
-                    text: "代理 UoT";
-                    color: StudioTheme.text-secondary;
-                    font-size: 10.5px;
-                    font-weight: 600;
-                }
-                HorizontalLayout {
-                    MiniBadge {
-                        label: root.probe-uot;
-                        text-color: StudioTheme.latency-color(root.probe-uot-level);
-                        bg-color: StudioTheme.latency-bg(root.probe-uot-level);
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    spacing: 4px;
+                    HorizontalLayout {
+                        spacing: 6px;
+                        Text {
+                            text: "国内直连";
+                            color: StudioTheme.text-secondary;
+                            font-size: 10.5px;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                        }
+                        SignalBars {
+                            lit: StudioTheme.latency-bars(root.probe-cn-level);
+                            tone: StudioTheme.latency-color(root.probe-cn-level);
+                        }
                     }
-                    Rectangle { horizontal-stretch: 1; background: transparent; }
+                    HorizontalLayout {
+                        MiniBadge {
+                            label: root.probe-cn;
+                            text-color: StudioTheme.latency-color(root.probe-cn-level);
+                            bg-color: StudioTheme.latency-bg(root.probe-cn-level);
+                            border-color: StudioTheme.latency-border(root.probe-cn-level);
+                        }
+                        Rectangle { horizontal-stretch: 1; background: transparent; }
+                    }
                 }
-            }
 
-            VerticalLayout {
-                alignment: center;
-                horizontal-stretch: 0;
-                MacButton {
-                    label: "三路诊断";
-                    primary: true;
-                    small: true;
-                    clicked => { root.run-probe(); }
+                Rectangle { width: 1px; background: StudioTheme.divider; }
+
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    spacing: 4px;
+                    HorizontalLayout {
+                        spacing: 6px;
+                        Text {
+                            text: "代理 TCP";
+                            color: StudioTheme.text-secondary;
+                            font-size: 10.5px;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                        }
+                        SignalBars {
+                            lit: StudioTheme.latency-bars(root.probe-tcp-level);
+                            tone: StudioTheme.latency-color(root.probe-tcp-level);
+                        }
+                    }
+                    HorizontalLayout {
+                        MiniBadge {
+                            label: root.probe-tcp;
+                            text-color: StudioTheme.latency-color(root.probe-tcp-level);
+                            bg-color: StudioTheme.latency-bg(root.probe-tcp-level);
+                            border-color: StudioTheme.latency-border(root.probe-tcp-level);
+                        }
+                        Rectangle { horizontal-stretch: 1; background: transparent; }
+                    }
+                }
+
+                Rectangle { width: 1px; background: StudioTheme.divider; }
+
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    spacing: 4px;
+                    HorizontalLayout {
+                        spacing: 6px;
+                        Text {
+                            text: "代理 UoT";
+                            color: StudioTheme.text-secondary;
+                            font-size: 10.5px;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                        }
+                        SignalBars {
+                            lit: StudioTheme.latency-bars(root.probe-uot-level);
+                            tone: StudioTheme.latency-color(root.probe-uot-level);
+                        }
+                    }
+                    HorizontalLayout {
+                        MiniBadge {
+                            label: root.probe-uot;
+                            text-color: StudioTheme.latency-color(root.probe-uot-level);
+                            bg-color: StudioTheme.latency-bg(root.probe-uot-level);
+                            border-color: StudioTheme.latency-border(root.probe-uot-level);
+                        }
+                        Rectangle { horizontal-stretch: 1; background: transparent; }
+                    }
                 }
             }
         }
@@ -186,17 +293,18 @@ export component DataTab inherits VerticalLayout {
                 HorizontalLayout {
                     padding-left: 12px;
                     padding-right: 10px;
-                    padding-top: 6px;
-                    padding-bottom: 6px;
+                    padding-top: 7px;
+                    padding-bottom: 7px;
                     spacing: 8px;
-                    Text {
-                        text: "三路连通性诊断";
-                        color: StudioTheme.text-secondary;
-                        font-size: 11.5px;
-                        font-weight: 600;
-                        vertical-alignment: center;
-                        horizontal-stretch: 1;
+                    VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 0;
+                        SegmentedGauge {
+                            lit: root.probe-gauge-lit;
+                            tone: root.probe-gauge-tone;
+                        }
                     }
+                    Rectangle { horizontal-stretch: 1; background: transparent; }
                     MacButton {
                         label: "三路诊断";
                         primary: true;
@@ -211,8 +319,18 @@ export component DataTab inherits VerticalLayout {
                 padding-right: 12px;
                 padding-top: 8px;
                 padding-bottom: 8px;
-                Text { text: "国内直连"; color: StudioTheme.text-primary; font-size: 12.5px; vertical-alignment: center; horizontal-stretch: 1; }
-                MiniBadge { label: root.probe-cn; text-color: StudioTheme.latency-color(root.probe-cn-level); bg-color: StudioTheme.latency-bg(root.probe-cn-level); }
+                spacing: 8px;
+                Text { text: "国内直连"; color: StudioTheme.text-primary; font-size: 12px; font-weight: 500; vertical-alignment: center; horizontal-stretch: 1; }
+                VerticalLayout {
+                    alignment: center;
+                    SignalBars { lit: StudioTheme.latency-bars(root.probe-cn-level); tone: StudioTheme.latency-color(root.probe-cn-level); }
+                }
+                MiniBadge {
+                    label: root.probe-cn;
+                    text-color: StudioTheme.latency-color(root.probe-cn-level);
+                    bg-color: StudioTheme.latency-bg(root.probe-cn-level);
+                    border-color: StudioTheme.latency-border(root.probe-cn-level);
+                }
             }
             Hairline {}
             HorizontalLayout {
@@ -220,8 +338,18 @@ export component DataTab inherits VerticalLayout {
                 padding-right: 12px;
                 padding-top: 8px;
                 padding-bottom: 8px;
-                Text { text: "代理 TCP"; color: StudioTheme.text-primary; font-size: 12.5px; vertical-alignment: center; horizontal-stretch: 1; }
-                MiniBadge { label: root.probe-tcp; text-color: StudioTheme.latency-color(root.probe-tcp-level); bg-color: StudioTheme.latency-bg(root.probe-tcp-level); }
+                spacing: 8px;
+                Text { text: "代理 TCP"; color: StudioTheme.text-primary; font-size: 12px; font-weight: 500; vertical-alignment: center; horizontal-stretch: 1; }
+                VerticalLayout {
+                    alignment: center;
+                    SignalBars { lit: StudioTheme.latency-bars(root.probe-tcp-level); tone: StudioTheme.latency-color(root.probe-tcp-level); }
+                }
+                MiniBadge {
+                    label: root.probe-tcp;
+                    text-color: StudioTheme.latency-color(root.probe-tcp-level);
+                    bg-color: StudioTheme.latency-bg(root.probe-tcp-level);
+                    border-color: StudioTheme.latency-border(root.probe-tcp-level);
+                }
             }
             Hairline {}
             HorizontalLayout {
@@ -229,13 +357,29 @@ export component DataTab inherits VerticalLayout {
                 padding-right: 12px;
                 padding-top: 8px;
                 padding-bottom: 8px;
-                Text { text: "代理 UoT"; color: StudioTheme.text-primary; font-size: 12.5px; vertical-alignment: center; horizontal-stretch: 1; }
-                MiniBadge { label: root.probe-uot; text-color: StudioTheme.latency-color(root.probe-uot-level); bg-color: StudioTheme.latency-bg(root.probe-uot-level); }
+                spacing: 8px;
+                Text { text: "代理 UoT"; color: StudioTheme.text-primary; font-size: 12px; font-weight: 500; vertical-alignment: center; horizontal-stretch: 1; }
+                VerticalLayout {
+                    alignment: center;
+                    SignalBars { lit: StudioTheme.latency-bars(root.probe-uot-level); tone: StudioTheme.latency-color(root.probe-uot-level); }
+                }
+                MiniBadge {
+                    label: root.probe-uot;
+                    text-color: StudioTheme.latency-color(root.probe-uot-level);
+                    bg-color: StudioTheme.latency-bg(root.probe-uot-level);
+                    border-color: StudioTheme.latency-border(root.probe-uot-level);
+                }
             }
         }
     }
 
-    // 3. Logs Card with Inline Header ComboBox Filter + 清空
+    // 3. [03] 运行日志
+    SectionHeader {
+        index: "[03]";
+        title: "运行日志";
+        meta: root.proxy-running ? "LIVE · 2s" : "IDLE";
+    }
+
     GroupedCard {
         VerticalLayout {
             Rectangle {
@@ -247,11 +391,22 @@ export component DataTab inherits VerticalLayout {
                     padding-bottom: 6px;
                     spacing: 8px;
 
+                    VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 0;
+                        Rectangle {
+                            width: 7px;
+                            height: 7px;
+                            border-radius: 1px;
+                            background: root.proxy-running ? StudioTheme.green : StudioTheme.text-tertiary;
+                        }
+                    }
+
                     Text {
-                        text: "运行日志";
-                        color: StudioTheme.text-primary;
-                        font-size: 12.5px;
-                        font-weight: 600;
+                        text: root.proxy-running ? "STREAM" : "BUFFER";
+                        color: root.proxy-running ? StudioTheme.green : StudioTheme.text-secondary;
+                        font-size: 10.5px;
+                        font-weight: 700;
                         vertical-alignment: center;
                         horizontal-stretch: 1;
                     }
@@ -287,12 +442,24 @@ export component DataTab inherits VerticalLayout {
 
             VerticalLayout {
                 padding: 8px;
-                TextEdit {
-                    height: root.compact ? 250px : 265px;
-                    min-width: 0px;
-                    read-only: true;
-                    font-size: 11px;
-                    text: root.log-text;
+                Rectangle {
+                    height: root.compact ? 228px : 186px;
+                    background: StudioTheme.dark ? StudioTheme.screen-bg : StudioTheme.card-inset;
+                    border-radius: 3px;
+                    border-width: 1px;
+                    border-color: StudioTheme.border;
+                    clip: true;
+
+                    VerticalLayout {
+                        padding: 2px;
+                        TextEdit {
+                            vertical-stretch: 1;
+                            min-width: 0px;
+                            read-only: true;
+                            font-size: 11px;
+                            text: root.log-text;
+                        }
+                    }
                 }
             }
         }

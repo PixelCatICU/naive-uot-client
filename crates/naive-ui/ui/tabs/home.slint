@@ -1,15 +1,19 @@
 import { ComboBox, LineEdit } from "std-widgets.slint";
-import { NodeRow, StudioTheme } from "../theme.slint";
+import { NodeRow, SpeedSample, StudioTheme } from "../theme.slint";
 import {
+    DotMatrixGraph,
     GroupedCard,
     Hairline,
     IconBolt,
     IconGlobe,
     IconInfoCircle,
+    InsetReadoutBar,
     MacButton,
     MacSwitch,
     MiniBadge,
     RadioDot,
+    SectionHeader,
+    SignalBars,
 } from "../components.slint";
 import { NodeFormDrawer } from "./node_drawer.slint";
 
@@ -17,9 +21,16 @@ export component HomeTab inherits VerticalLayout {
     in property <bool> compact: false;
     in property <bool> is-android: false;
     in property <bool> proxy-running: false;
+    in property <string> proxy-mode: "";
     in property <string> active-node-label: "";
     in property <string> failover-label: "";
     in property <string> traffic-summary: "";
+    in property <string> stat-conns: "";
+    in property <string> live-down-val: "0";
+    in property <string> live-down-unit: "B/s";
+    in property <string> live-up-val: "0";
+    in property <string> live-up-unit: "B/s";
+    in property <[SpeedSample]> speed-samples: [];
     in-out property <int> routing-mode-idx;
 
     in-out property <bool> qr-visible;
@@ -67,46 +78,48 @@ export component HomeTab inherits VerticalLayout {
     alignment: start;
     spacing: 10px;
 
-    // 1. Crisp Hero Master Card
+    // 1. U60 Hero Telemetry Instrument Card
     GroupedCard {
         border-color: root.proxy-running ? StudioTheme.green-border : StudioTheme.border;
-        HorizontalLayout {
-            padding-left: 12px;
-            padding-right: 12px;
-            padding-top: 10px;
-            padding-bottom: 10px;
-            spacing: 10px;
 
-            VerticalLayout {
-                alignment: center;
-                Rectangle {
-                    width: 22px;
-                    height: 22px;
-                    border-radius: 11px;
-                    background: root.proxy-running ? StudioTheme.green-soft : StudioTheme.badge-neutral;
+        VerticalLayout {
+            padding: 12px;
+            spacing: 9px;
 
+            // Top instrument status bar
+            HorizontalLayout {
+                spacing: 8px;
+
+                VerticalLayout {
+                    alignment: center;
                     Rectangle {
-                        x: 6.5px;
-                        y: 6.5px;
-                        width: 9px;
-                        height: 9px;
-                        border-radius: 4.5px;
-                        background: root.proxy-running ? StudioTheme.green : StudioTheme.text-tertiary;
+                        width: 18px;
+                        height: 18px;
+                        border-radius: 2px;
+                        border-width: 1px;
+                        border-color: root.proxy-running ? StudioTheme.green-border : StudioTheme.border;
+                        background: root.proxy-running ? StudioTheme.green-soft : StudioTheme.card-inset;
+
+                        Rectangle {
+                            x: 5px;
+                            y: 5px;
+                            width: 8px;
+                            height: 8px;
+                            border-radius: 1px;
+                            background: root.proxy-running ? StudioTheme.green : StudioTheme.text-tertiary;
+                        }
                     }
                 }
-            }
-
-            VerticalLayout {
-                horizontal-stretch: 1;
-                min-width: 0px;
-                spacing: 2px;
 
                 HorizontalLayout {
-                    spacing: 7px;
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    spacing: 6px;
+
                     Text {
                         text: root.proxy-running ? "已连接" : "未连接";
-                        color: StudioTheme.text-primary;
-                        font-size: 14px;
+                        color: root.proxy-running ? StudioTheme.green : StudioTheme.text-primary;
+                        font-size: 13px;
                         font-weight: 700;
                         vertical-alignment: center;
                         horizontal-stretch: 0;
@@ -114,8 +127,8 @@ export component HomeTab inherits VerticalLayout {
                     Text {
                         text: root.active-node-label;
                         color: StudioTheme.text-secondary;
-                        font-size: 12.5px;
-                        font-weight: 500;
+                        font-size: 12px;
+                        font-weight: 600;
                         vertical-alignment: center;
                         horizontal-stretch: 1;
                         min-width: 0px;
@@ -128,31 +141,136 @@ export component HomeTab inherits VerticalLayout {
                             label: "备用接管";
                             text-color: StudioTheme.amber;
                             bg-color: StudioTheme.amber-soft;
+                            border-color: StudioTheme.amber-border;
                         }
                     }
                 }
 
-                Text {
-                    text: root.traffic-summary;
-                    color: StudioTheme.text-tertiary;
-                    font-size: 11px;
-                    font-weight: 500;
-                    overflow: elide;
+                if !root.compact: VerticalLayout {
+                    alignment: center;
+                    horizontal-stretch: 0;
+                    SignalBars {
+                        lit: root.proxy-running ? 5 : 0;
+                        tone: root.proxy-running ? StudioTheme.green : StudioTheme.text-tertiary;
+                    }
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    horizontal-stretch: 0;
+                    MacSwitch {
+                        checked: root.proxy-running;
+                        controlled: true;
+                        toggled => { root.toggle-master(); }
+                    }
                 }
             }
 
-            VerticalLayout {
-                alignment: center;
-                MacSwitch {
-                    checked: root.proxy-running;
-                    controlled: true;
-                    toggled => { root.toggle-master(); }
+            Rectangle { height: 1px; background: StudioTheme.divider; }
+
+            // Dual live speed readouts (U60pro panel-1 layout)
+            HorizontalLayout {
+                spacing: root.compact ? 14px : 24px;
+
+                VerticalLayout {
+                    horizontal-stretch: 0;
+                    spacing: 1px;
+                    Text {
+                        text: "↓ 实时下载";
+                        color: StudioTheme.green;
+                        font-size: 10px;
+                        font-weight: 700;
+                    }
+                    HorizontalLayout {
+                        spacing: 4px;
+                        Text {
+                            text: root.live-down-val;
+                            color: StudioTheme.text-primary;
+                            font-size: root.compact ? 21px : 24px;
+                            font-weight: 700;
+                            vertical-alignment: bottom;
+                        }
+                        Text {
+                            text: root.live-down-unit;
+                            color: StudioTheme.text-secondary;
+                            font-size: 10.5px;
+                            font-weight: 600;
+                            vertical-alignment: bottom;
+                        }
+                    }
                 }
+
+                VerticalLayout {
+                    horizontal-stretch: 0;
+                    spacing: 1px;
+                    Text {
+                        text: "↑ 实时上传";
+                        color: StudioTheme.blue;
+                        font-size: 10px;
+                        font-weight: 700;
+                    }
+                    HorizontalLayout {
+                        spacing: 4px;
+                        Text {
+                            text: root.live-up-val;
+                            color: StudioTheme.text-primary;
+                            font-size: root.compact ? 21px : 24px;
+                            font-weight: 700;
+                            vertical-alignment: bottom;
+                        }
+                        Text {
+                            text: root.live-up-unit;
+                            color: StudioTheme.text-secondary;
+                            font-size: 10.5px;
+                            font-weight: 600;
+                            vertical-alignment: bottom;
+                        }
+                    }
+                }
+
+                Rectangle { horizontal-stretch: 1; background: transparent; }
+
+                VerticalLayout {
+                    alignment: end;
+                    spacing: 3px;
+                    if root.compact: HorizontalLayout {
+                        alignment: end;
+                        SignalBars {
+                            lit: root.proxy-running ? 5 : 0;
+                            tone: root.proxy-running ? StudioTheme.green : StudioTheme.text-tertiary;
+                        }
+                    }
+                    Text {
+                        text: "最近 24 次采样";
+                        color: StudioTheme.text-tertiary;
+                        font-size: 9.5px;
+                        font-weight: 600;
+                        horizontal-alignment: right;
+                    }
+                }
+            }
+
+            // 24x8 OLED Dot-Matrix Sparkline
+            DotMatrixGraph {
+                samples: root.speed-samples;
+                graph-height: root.compact ? 56px : 62px;
+            }
+
+            // Bottom Inset Readout Strip
+            InsetReadoutBar {
+                text: root.traffic-summary;
+                trailing: root.compact ? root.stat-conns : (root.stat-conns + "  ·  " + root.proxy-mode);
+                accent-color: root.proxy-running ? StudioTheme.green : StudioTheme.text-tertiary;
+                text-color: StudioTheme.text-primary;
             }
         }
     }
 
-    // 2. Single Compact Global Routing Select Card
+    // 2. [01] 全局路由
+    SectionHeader {
+        index: "[01]";
+        title: "全局路由";
+    }
     GroupedCard {
         HorizontalLayout {
             padding-left: 12px;
@@ -166,10 +284,10 @@ export component HomeTab inherits VerticalLayout {
                 IconGlobe { tint: StudioTheme.accent; }
             }
             Text {
-                text: "全局路由";
+                text: "分流策略";
                 color: StudioTheme.text-primary;
                 font-size: 12.5px;
-                font-weight: 500;
+                font-weight: 600;
                 vertical-alignment: center;
                 horizontal-stretch: 1;
                 overflow: elide;
@@ -178,7 +296,7 @@ export component HomeTab inherits VerticalLayout {
                 alignment: center;
                 horizontal-stretch: 0;
                 ComboBox {
-                    width: root.compact ? 142px : 156px;
+                    width: root.compact ? 142px : 158px;
                     height: 28px;
                     model: ["绕过大陆", "全局上网", "仅代理外网", "仅绕过大陆IP", "纯自定义", "仅本地端口"];
                     current-index <=> root.routing-mode-idx;
@@ -190,7 +308,7 @@ export component HomeTab inherits VerticalLayout {
         }
     }
 
-    // 3. QR Code Share Modal Card (inline when active)
+    // 3. Chamfered QR Code Share Modal Card (inline when active)
     if root.qr-visible: GroupedCard {
         border-color: StudioTheme.accent-border;
         VerticalLayout {
@@ -198,7 +316,15 @@ export component HomeTab inherits VerticalLayout {
             spacing: 10px;
 
             HorizontalLayout {
-                spacing: 8px;
+                spacing: 6px;
+                Text {
+                    text: "[QR]";
+                    color: StudioTheme.text-tertiary;
+                    font-size: 11px;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                    horizontal-stretch: 0;
+                }
                 Text {
                     text: "节点二维码 · " + root.qr-title;
                     color: StudioTheme.text-primary;
@@ -220,10 +346,10 @@ export component HomeTab inherits VerticalLayout {
                 Rectangle {
                     width: 184px;
                     height: 184px;
-                    border-radius: 9px;
+                    border-radius: 4px;
                     border-width: 1px;
                     border-color: StudioTheme.border;
-                    background: #ffffff;
+                    background: #faf8f4;
                     Image {
                         x: 9px;
                         y: 9px;
@@ -269,17 +395,25 @@ export component HomeTab inherits VerticalLayout {
         add-manual-node => { root.add-manual-node(); }
     }
 
-    // 5. 本地节点 (Local Nodes) Tight Grouped List
+    // 5. [02] 本地节点
     HorizontalLayout {
-        padding-left: 3px;
-        padding-right: 3px;
-        spacing: 8px;
+        padding-left: 2px;
+        padding-right: 2px;
+        spacing: 6px;
 
+        Text {
+            text: "[02]";
+            color: StudioTheme.text-tertiary;
+            font-size: 10.5px;
+            font-weight: 700;
+            vertical-alignment: center;
+            horizontal-stretch: 0;
+        }
         Text {
             text: "本地节点 (" + root.nodes.length + ")";
             color: StudioTheme.text-secondary;
-            font-size: 11.5px;
-            font-weight: 600;
+            font-size: 11px;
+            font-weight: 700;
             vertical-alignment: center;
             horizontal-stretch: 1;
         }
@@ -287,18 +421,20 @@ export component HomeTab inherits VerticalLayout {
         if !root.compact && root.batch-test-status != "": Text {
             text: root.batch-test-status;
             color: root.testing-all-nodes ? StudioTheme.text-primary : StudioTheme.text-tertiary;
-            font-size: 11px;
-            font-weight: 500;
+            font-size: 10.5px;
+            font-weight: 600;
             vertical-alignment: center;
             horizontal-stretch: 0;
         }
 
-        // Mobile-only batch test button (Desktop uses the single toolbar button)
+        // Mobile-only batch test button
         if root.compact: Rectangle {
             height: 22px;
             horizontal-stretch: 0;
-            border-radius: 5px;
-            background: mob-test-ta.has-hover ? StudioTheme.accent-soft : transparent;
+            border-radius: 3px;
+            border-width: 1px;
+            border-color: StudioTheme.btn-border;
+            background: mob-test-ta.has-hover ? StudioTheme.card-hover : StudioTheme.btn-bg;
             mob-test-ta := TouchArea {
                 enabled: !root.testing-all-nodes;
                 clicked => { root.test-all-nodes(); }
@@ -314,8 +450,8 @@ export component HomeTab inherits VerticalLayout {
                 Text {
                     text: root.testing-all-nodes ? "测速中..." : "测速";
                     color: StudioTheme.accent;
-                    font-size: 11.5px;
-                    font-weight: 500;
+                    font-size: 10.5px;
+                    font-weight: 600;
                     vertical-alignment: center;
                 }
             }
@@ -362,6 +498,14 @@ export component HomeTab inherits VerticalLayout {
                         ? StudioTheme.accent-row
                         : (node-ta.has-hover ? StudioTheme.card-hover : transparent);
 
+                    if node.is-active: Rectangle {
+                        x: 0px;
+                        y: 0px;
+                        width: 2px;
+                        height: parent.height;
+                        background: StudioTheme.green;
+                    }
+
                     HorizontalLayout {
                         padding-left: 12px;
                         padding-right: 8px;
@@ -401,11 +545,11 @@ export component HomeTab inherits VerticalLayout {
                                     }
 
                                     HorizontalLayout {
-                                        spacing: 5px;
+                                        spacing: 4px;
                                         Text {
                                             text: node.endpoint;
                                             color: StudioTheme.text-secondary;
-                                            font-size: 11px;
+                                            font-size: 10.5px;
                                             vertical-alignment: center;
                                             min-width: 0px;
                                             horizontal-stretch: 0;
@@ -413,23 +557,27 @@ export component HomeTab inherits VerticalLayout {
                                         }
                                         MiniBadge {
                                             label: node.protocol;
-                                            text-color: StudioTheme.badge-neutral-text;
-                                            bg-color: StudioTheme.badge-neutral;
+                                            text-color: node.protocol == "QUIC" ? StudioTheme.blue : StudioTheme.badge-neutral-text;
+                                            bg-color: node.protocol == "QUIC" ? StudioTheme.blue-soft : StudioTheme.badge-neutral;
+                                            border-color: node.protocol == "QUIC" ? StudioTheme.blue-border : StudioTheme.border;
                                         }
                                         MiniBadge {
                                             label: node.uot;
-                                            text-color: StudioTheme.badge-neutral-text;
-                                            bg-color: StudioTheme.badge-neutral;
+                                            text-color: node.uot == "UoT v2" ? StudioTheme.green : (node.uot == "UoT v1" ? StudioTheme.blue : StudioTheme.text-tertiary);
+                                            bg-color: node.uot == "UoT v2" ? StudioTheme.green-soft : (node.uot == "UoT v1" ? StudioTheme.blue-soft : StudioTheme.badge-neutral);
+                                            border-color: node.uot == "UoT v2" ? StudioTheme.green-border : (node.uot == "UoT v1" ? StudioTheme.blue-border : StudioTheme.border);
                                         }
                                         if node.concurrency-badge != "": MiniBadge {
                                             label: node.concurrency-badge;
                                             text-color: StudioTheme.green;
                                             bg-color: StudioTheme.green-soft;
+                                            border-color: StudioTheme.green-border;
                                         }
                                         if node.is-backup: MiniBadge {
                                             label: "备用";
                                             text-color: StudioTheme.amber;
                                             bg-color: StudioTheme.amber-soft;
+                                            border-color: StudioTheme.amber-border;
                                         }
                                         Rectangle {
                                             horizontal-stretch: 1;
@@ -444,6 +592,14 @@ export component HomeTab inherits VerticalLayout {
                         HorizontalLayout {
                             horizontal-stretch: 0;
                             spacing: 5px;
+                            if node.latency != "" && !root.compact: VerticalLayout {
+                                alignment: center;
+                                horizontal-stretch: 0;
+                                SignalBars {
+                                    lit: StudioTheme.latency-bars(node.latency-level);
+                                    tone: StudioTheme.latency-color(node.latency-level);
+                                }
+                            }
                             if node.latency != "": VerticalLayout {
                                 alignment: center;
                                 horizontal-stretch: 0;
@@ -451,6 +607,7 @@ export component HomeTab inherits VerticalLayout {
                                     label: node.latency;
                                     text-color: StudioTheme.latency-color(node.latency-level);
                                     bg-color: StudioTheme.latency-bg(node.latency-level);
+                                    border-color: StudioTheme.latency-border(node.latency-level);
                                 }
                             }
                             VerticalLayout {

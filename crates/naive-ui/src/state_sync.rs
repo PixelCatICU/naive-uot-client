@@ -1,22 +1,48 @@
 use crate::format::{
-    fmt_bytes, fmt_uptime, format_concurrency_badge, format_logs_for_tab, per_app_mode_to_index,
-    routing_mode_to_index,
+    fmt_bytes, fmt_speed_parts, fmt_uptime, format_concurrency_badge, format_logs_for_tab,
+    per_app_mode_to_index, routing_mode_to_index,
 };
-use crate::{MainWindow, NodeRow, RuleRow};
+use crate::{MainWindow, NodeRow, RuleRow, SpeedSample};
 use naive_core::config::{DnsMode, PerAppMode, ProxyMode};
 use naive_core::controller::EngineController;
 use naive_core::updater::list_rule_metas;
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::fs;
 use std::rc::Rc;
 use std::sync::{Mutex, OnceLock};
+use std::time::Instant;
+
+const SPEED_HISTORY_LEN: usize = 24;
+const SPEED_FLOOR_BPS: f64 = 64.0 * 1024.0;
+
+#[derive(Default)]
+struct SpeedHistory {
+    prev_rx: u64,
+    prev_tx: u64,
+    prev_at: Option<Instant>,
+    prev_running: bool,
+    samples: [(f64, f64); SPEED_HISTORY_LEN],
+}
+
+fn normalize_speed_level(bps: f64, peak: f64) -> i32 {
+    if bps <= 0.0 || peak <= 0.0 {
+        0
+    } else {
+        ((bps / peak) * 8.0).ceil().clamp(1.0, 8.0) as i32
+    }
+}
 
 thread_local! {
     /// Tracks `(log_version, log_tab)` last rendered into `MainWindow.log_text` so
     /// periodic UI syncs skip rebuilding/repainting the log `TextEdit` when unchanged.
     static LAST_RENDERED_LOGS: Cell<(u64, i32)> = const { Cell::new((0, -1)) };
+
+    /// Rolling 24-sample throughput buffer for the U60 OLED dot-matrix sparkline.
+    /// Produces updates ONLY when traffic is active, decaying back to zero, or on
+    /// `running -> stopped` transitions so idle frames trigger zero Slint writes.
+    static SPEED_HISTORY: RefCell<SpeedHistory> = RefCell::new(SpeedHistory::default());
 }
 
 #[inline]
@@ -226,24 +252,87 @@ pub fn sync_live_ui(win: &MainWindow, ctrl: &EngineController) {
         win.set_traffic_summary(s);
     });
 
-    // Only update ticking uptime / connection / rule / log fields when Tab 2 (数据与日志) is
-    // actually visible, so keeping the Home tab open while idle incurs 0 software repaints on Windows!
-    if win.get_active_tab() == 2 {
-        let uptime = fmt_uptime(snap.uptime_secs);
-        set_str_if_changed(win.get_stat_upload(), &up, |s| win.set_stat_upload(s));
-        set_str_if_changed(win.get_stat_download(), &down, |s| win.set_stat_download(s));
+    let active_tab = win.get_active_tab();
+    if active_tab == 0 || active_tab == 2 {
         let stat_conns = format!("TCP {} · UDP {}", snap.active_tcp, snap.active_udp);
         set_str_if_changed(win.get_stat_conns(), &stat_conns, |s| {
             win.set_stat_conns(s);
         });
-        set_str_if_changed(win.get_stat_uptime(), &uptime, |s| win.set_stat_uptime(s));
-        let conn_summary = format!(
-            "TCP: {}  |  UDP: {}  |  运行时长: {}",
-            snap.active_tcp, snap.active_udp, uptime
-        );
-        set_str_if_changed(win.get_conn_summary(), &conn_summary, |s| {
-            win.set_conn_summary(s);
+    }
+
+    // Update live throughput readouts & 24-sample OLED dot-matrix waveform ONLY when:
+    // - traffic delta is non-zero while running,
+    // - non-zero samples are decaying back to zero while running, or
+    // - once on a `running -> stopped` transition.
+    // Idle/stopped ticks perform ZERO Slint property writes (zero software repaints).
+    let speed_update = SPEED_HISTORY.with(|cell| {
+        let mut h = cell.borrow_mut();
+        let now = Instant::now();
+        let Some(prev_at) = h.prev_at else {
+            h.prev_rx = snap.rx_bytes;
+            h.prev_tx = snap.tx_bytes;
+            h.prev_at = Some(now);
+            h.prev_running = snap.running;
+            return None;
+        };
+        let dt = now.duration_since(prev_at).as_secs_f64().max(0.25);
+        let d_rx = snap.rx_bytes.saturating_sub(h.prev_rx);
+        let d_tx = snap.tx_bytes.saturating_sub(h.prev_tx);
+        h.prev_rx = snap.rx_bytes;
+        h.prev_tx = snap.tx_bytes;
+        h.prev_at = Some(now);
+        let was_running = h.prev_running;
+        h.prev_running = snap.running;
+
+        let has_nonzero = h.samples.iter().any(|(d, u)| *d > 0.0 || *u > 0.0);
+        if !snap.running {
+            if was_running {
+                h.samples = [(0.0, 0.0); SPEED_HISTORY_LEN];
+                Some((0.0, 0.0, vec![SpeedSample::default(); SPEED_HISTORY_LEN]))
+            } else {
+                None
+            }
+        } else if d_rx == 0 && d_tx == 0 && !has_nonzero {
+            None
+        } else {
+            let rx_bps = d_rx as f64 / dt;
+            let tx_bps = d_tx as f64 / dt;
+            h.samples.rotate_left(1);
+            h.samples[SPEED_HISTORY_LEN - 1] = (rx_bps, tx_bps);
+            let peak = h
+                .samples
+                .iter()
+                .fold(SPEED_FLOOR_BPS, |acc, (d, u)| acc.max(*d).max(*u));
+            let rows = h
+                .samples
+                .iter()
+                .map(|(d, u)| SpeedSample {
+                    down_level: normalize_speed_level(*d, peak),
+                    up_level: normalize_speed_level(*u, peak),
+                })
+                .collect();
+            Some((rx_bps, tx_bps, rows))
+        }
+    });
+    if let Some((rx_bps, tx_bps, rows)) = speed_update {
+        let (down_val, down_unit) = fmt_speed_parts(rx_bps);
+        let (up_val, up_unit) = fmt_speed_parts(tx_bps);
+        set_str_if_changed(win.get_live_down_val(), &down_val, |s| {
+            win.set_live_down_val(s);
         });
+        set_str_if_changed(win.get_live_down_unit(), down_unit, |s| {
+            win.set_live_down_unit(s);
+        });
+        set_str_if_changed(win.get_live_up_val(), &up_val, |s| {
+            win.set_live_up_val(s);
+        });
+        set_str_if_changed(win.get_live_up_unit(), up_unit, |s| {
+            win.set_live_up_unit(s);
+        });
+        win.set_speed_samples(ModelRc::from(Rc::new(VecModel::from(rows))));
+    }
+
+    if active_tab == 1 || active_tab == 2 {
         let rule_summary = format!(
             "大陆域名: {} | 大陆IP: {}/{} | GFWList: {} | 广告: {}",
             snap.rules.chinalist_domains,
@@ -254,6 +343,22 @@ pub fn sync_live_ui(win: &MainWindow, ctrl: &EngineController) {
         );
         set_str_if_changed(win.get_rule_summary(), &rule_summary, |s| {
             win.set_rule_summary(s);
+        });
+    }
+
+    // Only update ticking uptime / connection / log fields when Tab 2 (数据与日志) is
+    // actually visible, so keeping the Home tab open while idle incurs 0 software repaints!
+    if active_tab == 2 {
+        let uptime = fmt_uptime(snap.uptime_secs);
+        set_str_if_changed(win.get_stat_upload(), &up, |s| win.set_stat_upload(s));
+        set_str_if_changed(win.get_stat_download(), &down, |s| win.set_stat_download(s));
+        set_str_if_changed(win.get_stat_uptime(), &uptime, |s| win.set_stat_uptime(s));
+        let conn_summary = format!(
+            "TCP: {}  |  UDP: {}  |  运行时长: {}",
+            snap.active_tcp, snap.active_udp, uptime
+        );
+        set_str_if_changed(win.get_conn_summary(), &conn_summary, |s| {
+            win.set_conn_summary(s);
         });
         let log_tab = win.get_log_tab();
         let log_ver = ctrl.logs().version();

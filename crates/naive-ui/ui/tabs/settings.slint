@@ -4,6 +4,7 @@ import {
     GroupedCard,
     Hairline,
     IconChevron,
+    InsetReadoutBar,
     MacButton,
     SectionHeader,
     SettingSwitchRow,
@@ -61,8 +62,11 @@ export component SettingsTab inherits VerticalLayout {
     alignment: start;
     spacing: 10px;
 
-    // 1. 核心代理 (Appearance + Proxy Mode + Core Options)
-    SectionHeader { title: "核心代理"; }
+    // 1. [01] 核心代理
+    SectionHeader {
+        index: "[01]";
+        title: "核心代理";
+    }
     GroupedCard {
         VerticalLayout {
             // 外观主题 ComboBox
@@ -213,8 +217,11 @@ export component SettingsTab inherits VerticalLayout {
         }
     }
 
-    // 2. DNS 分流
-    SectionHeader { title: "DNS 分流"; }
+    // 2. [02] DNS 分流
+    SectionHeader {
+        index: "[02]";
+        title: "DNS 分流";
+    }
     GroupedCard {
         VerticalLayout {
             // DNS 模式 ComboBox
@@ -334,8 +341,11 @@ export component SettingsTab inherits VerticalLayout {
         }
     }
 
-    // 3. 平台设置 + Save Action
-    SectionHeader { title: "平台设置"; }
+    // 3. [03] 平台设置 + Save Action
+    SectionHeader {
+        index: "[03]";
+        title: "平台设置";
+    }
     GroupedCard {
         VerticalLayout {
             if !root.is-android: VerticalLayout {
@@ -460,7 +470,14 @@ export component SettingsTab inherits VerticalLayout {
         }
     }
 
-    // 4. Collapsible Disclosure Card: 更新源与内核更新
+    // 4. [04] 更新与备份
+    SectionHeader {
+        index: "[04]";
+        title: "更新与备份";
+        meta: root.app-version;
+    }
+
+    // Collapsible Disclosure Card: 更新源与内核更新
     GroupedCard {
         VerticalLayout {
             Rectangle {
@@ -506,20 +523,16 @@ export component SettingsTab inherits VerticalLayout {
             if root.update-section-open: VerticalLayout {
                 Rectangle { height: 1px; background: StudioTheme.divider; }
 
-                Rectangle {
-                    background: StudioTheme.card-inset;
-                    HorizontalLayout {
-                        padding-left: 12px;
-                        padding-right: 12px;
-                        padding-top: 7px;
-                        padding-bottom: 7px;
-                        Text {
-                            text: root.upd-version-info;
-                            color: StudioTheme.text-primary;
-                            font-size: 11.5px;
-                            wrap: word-wrap;
-                            horizontal-stretch: 1;
-                        }
+                VerticalLayout {
+                    padding-left: 10px;
+                    padding-right: 10px;
+                    padding-top: 8px;
+                    padding-bottom: 8px;
+                    InsetReadoutBar {
+                        text: root.upd-version-info;
+                        trailing: root.app-version + " · " + root.naive-version;
+                        accent-color: root.naive-running ? StudioTheme.green : StudioTheme.amber;
+                        text-color: StudioTheme.text-primary;
                     }
                 }
                 Hairline {}
@@ -575,7 +588,7 @@ export component SettingsTab inherits VerticalLayout {
         }
     }
 
-    // 5. Collapsible Disclosure Card: 配置备份与迁移
+    // Collapsible Disclosure Card: 配置备份与迁移
     GroupedCard {
         VerticalLayout {
             Rectangle {

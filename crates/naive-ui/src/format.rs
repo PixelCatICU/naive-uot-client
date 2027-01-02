@@ -177,6 +177,24 @@ pub(crate) fn fmt_bytes(n: u64) -> String {
     }
 }
 
+pub(crate) fn fmt_speed_parts(bytes_per_sec: f64) -> (String, &'static str) {
+    if !bytes_per_sec.is_finite() || bytes_per_sec <= 0.0 {
+        return ("0".to_string(), "B/s");
+    }
+    let units = ["B/s", "KB/s", "MB/s", "GB/s"];
+    let mut v = bytes_per_sec;
+    let mut i = 0;
+    while v >= 1024.0 && i < units.len() - 1 {
+        v /= 1024.0;
+        i += 1;
+    }
+    if i == 0 {
+        (format!("{v:.0}"), units[i])
+    } else {
+        (format!("{v:.2}"), units[i])
+    }
+}
+
 pub(crate) fn fmt_uptime(secs: u64) -> String {
     if secs < 60 {
         format!("{secs}s")
@@ -209,6 +227,23 @@ mod tests {
         assert_eq!(fmt_uptime(3665), "1h 1m");
         assert_eq!(fmt_bytes(512), "512 B");
         assert_eq!(fmt_bytes(2048), "2.00 KiB");
+    }
+
+    #[test]
+    fn test_fmt_speed_parts() {
+        assert_eq!(fmt_speed_parts(0.0), ("0".to_string(), "B/s"));
+        assert_eq!(fmt_speed_parts(-12.5), ("0".to_string(), "B/s"));
+        assert_eq!(fmt_speed_parts(f64::NAN), ("0".to_string(), "B/s"));
+        assert_eq!(fmt_speed_parts(512.0), ("512".to_string(), "B/s"));
+        assert_eq!(fmt_speed_parts(2048.0), ("2.00".to_string(), "KB/s"));
+        assert_eq!(
+            fmt_speed_parts(83.4 * 1024.0 * 1024.0),
+            ("83.40".to_string(), "MB/s")
+        );
+        assert_eq!(
+            fmt_speed_parts(1.5 * 1024.0 * 1024.0 * 1024.0),
+            ("1.50".to_string(), "GB/s")
+        );
     }
 
     #[test]

@@ -21,67 +21,82 @@ export struct RuleRow {
     has-backup: bool,
 }
 
-// ================= LIBRARIES.DEV MONOCHROME STUDIO THEME (LIGHT + DARK) =================
+export struct SpeedSample {
+    down-level: int, // 0..=8 OLED rows
+    up-level: int,   // 0..=8 OLED rows
+}
+
+// ================= U60 INDUSTRIAL HARDWARE TELEMETRY THEME (LIGHT + DARK) =================
 
 export global StudioTheme {
     in-out property <int> mode: 0; // 0=跟随系统, 1=浅色, 2=深色
     out property <bool> dark: mode == 2 || (mode == 0 && Palette.color-scheme == ColorScheme.dark);
 
-    // Surfaces (libraries.dev gallery paper light / matte obsidian dark)
-    out property <color> canvas: dark ? #0e0e10 : #fdfdfd;
-    out property <color> sidebar: dark ? #141416 : #f6f6f7;
-    out property <color> toolbar: dark ? #111113 : #fdfdfd;
-    out property <color> card: dark ? #18181b : #ffffff;
-    out property <color> card-hover: dark ? #1f1f23 : #f7f7f8;
-    out property <color> card-inset: dark ? #131316 : #f8f8f9;
+    // Surfaces (warm obsidian dark / warm matte paper light)
+    out property <color> canvas: dark ? #161513 : #f2f0ea;
+    out property <color> sidebar: dark ? #11100e : #e9e6de;
+    out property <color> toolbar: dark ? #161513 : #f2f0ea;
+    out property <color> card: dark ? #1f1d1b : #faf8f4;
+    out property <color> card-hover: dark ? #272421 : #f1eee7;
+    out property <color> card-inset: dark ? #292623 : #ece9e1;
+    out property <color> screen-bg: #11100e;
+    out property <color> dot-off: #2f2c28;
 
-    // Ultra-delicate hairline borders & dividers
-    out property <color> border: dark ? #27272b : #ebebed;
-    out property <color> divider: dark ? #232327 : #f0f0f2;
+    // Hairline borders & dividers
+    out property <color> border: dark ? #34312d : #d9d4c8;
+    out property <color> divider: dark ? #2c2926 : #e4dfd4;
 
-    // Stark Studio Typography
-    out property <color> text-primary: dark ? #f5f5f5 : #0d0d0d;
-    out property <color> text-secondary: dark ? #9a9aa2 : #6c6c6c;
-    out property <color> text-tertiary: dark ? #6e6e77 : #8f8f8f;
+    // Typography
+    out property <color> text-primary: dark ? #f5f2eb : #1a1816;
+    out property <color> text-secondary: dark ? #999289 : #686259;
+    out property <color> text-tertiary: dark ? #6f6961 : #8c857b;
 
-    // Signature Monochrome Studio Accents (ZERO generic blue)
-    out property <color> accent: dark ? #f5f5f5 : #0d0d0d;
-    out property <color> accent-hover: dark ? #e4e4e7 : #262626;
-    out property <color> accent-press: dark ? #d4d4d8 : #000000;
-    out property <color> accent-fg: dark ? #0d0d0d : #ffffff;
-    out property <color> accent-soft: dark ? #242429 : #ececef;
-    out property <color> accent-row: dark ? #202025 : #f5f5f7;
-    out property <color> accent-border: dark ? #3f3f46 : #d4d4d8;
-    out property <color> sidebar-active-text: dark ? #ffffff : #0d0d0d;
+    // Monochrome Hardware Accents
+    out property <color> accent: dark ? #f5f2eb : #1a1816;
+    out property <color> accent-hover: dark ? #e8e4da : #2e2a26;
+    out property <color> accent-press: dark ? #d9d4c8 : #000000;
+    out property <color> accent-fg: dark ? #161513 : #f5f2eb;
+    out property <color> accent-soft: dark ? #292623 : #e6e2d8;
+    out property <color> accent-row: dark ? #25221f : #f0ede6;
+    out property <color> accent-border: dark ? #4a453f : #c5bfb2;
+    out property <color> sidebar-active-text: dark ? #f5f2eb : #1a1816;
 
-    // Purposeful Semantic Status Colors ONLY
-    out property <color> green: dark ? #22c55e : #16a34a;
-    out property <color> green-soft: dark ? #11291b : #ecfdf3;
-    out property <color> green-border: dark ? #1f4d32 : #a7f3d0;
+    // Semantic Hardware LED Status Colors
+    out property <color> green: dark ? #5ee394 : #15803d;
+    out property <color> green-dim: #2c6b47;
+    out property <color> green-soft: dark ? #182b20 : #e3f5ea;
+    out property <color> green-border: dark ? #29543a : #9ad8b2;
 
-    out property <color> amber: dark ? #f59e0b : #d97706;
-    out property <color> amber-soft: dark ? #2c2110 : #fef3c7;
+    out property <color> blue: dark ? #7eb8ff : #2563eb;
+    out property <color> blue-soft: dark ? #192638 : #e6f0fe;
+    out property <color> blue-border: dark ? #2c496e : #9fc1f8;
 
-    out property <color> red: dark ? #ef4444 : #dc2626;
-    out property <color> red-soft: dark ? #2e1517 : #fef2f2;
-    out property <color> red-hover: dark ? #3d1c1f : #fee2e2;
-    out property <color> red-border: dark ? #572429 : #fecaca;
+    out property <color> amber: dark ? #f0b354 : #b45309;
+    out property <color> amber-soft: dark ? #2e2415 : #fbf0dc;
+    out property <color> amber-border: dark ? #594420 : #e7c37c;
+
+    out property <color> red: dark ? #ef6b5b : #c93b2b;
+    out property <color> red-soft: dark ? #2f1a18 : #fbe7e5;
+    out property <color> red-hover: dark ? #3d221f : #f5d2ce;
+    out property <color> red-border: dark ? #5c2c27 : #eab0aa;
 
     // Controls
-    out property <color> switch-off: dark ? #323238 : #d4d4d8;
-    out property <color> segment-track: dark ? #222226 : #f3f3f4;
-    out property <color> segment-active: dark ? #303036 : #ffffff;
-    out property <color> segment-active-border: dark ? #3f3f46 : #e4e4e7;
-    out property <color> btn-bg: dark ? #222226 : #ffffff;
-    out property <color> btn-hover: dark ? #2b2b30 : #f4f4f5;
-    out property <color> btn-press: dark ? #1c1c20 : #ebebed;
-    out property <color> btn-border: dark ? #333339 : #e4e4e7;
-    out property <color> badge-neutral: dark ? #222226 : #f3f3f4;
-    out property <color> badge-neutral-text: dark ? #d4d4d8 : #3f3f46;
-    out property <color> radio-off: dark ? #52525b : #c4c4cc;
-    out property <color> sidebar-hover: dark ? #1d1d21 : #ececef;
-    out property <color> toast-bg: dark ? #1c1c20 : #f4f4f5;
-    out property <color> toast-text: dark ? #f5f5f5 : #0d0d0d;
+    out property <color> switch-off: dark ? #3d3934 : #c9c3b6;
+    out property <color> switch-knob-off: dark ? #f5f2eb : #faf8f4;
+    out property <color> switch-knob-on: dark ? #161513 : #faf8f4;
+    out property <color> segment-track: dark ? #11100e : #e7e3da;
+    out property <color> segment-active: dark ? #292623 : #faf8f4;
+    out property <color> segment-active-border: dark ? #3c3833 : #d9d4c8;
+    out property <color> btn-bg: dark ? #1f1d1b : #faf8f4;
+    out property <color> btn-hover: dark ? #272421 : #f1eee7;
+    out property <color> btn-press: dark ? #181715 : #e7e3da;
+    out property <color> btn-border: dark ? #3c3833 : #ccc6b9;
+    out property <color> badge-neutral: dark ? #292623 : #ece9e1;
+    out property <color> badge-neutral-text: dark ? #c2bbb0 : #5a544c;
+    out property <color> radio-off: dark ? #5a544c : #a8a196;
+    out property <color> sidebar-hover: dark ? #1e1c1a : #e2ded4;
+    out property <color> toast-bg: dark ? #292623 : #ece9e1;
+    out property <color> toast-text: dark ? #f5f2eb : #1a1816;
 
     public pure function routing-mode-to-index(mode: string) -> int {
         if mode == "global" { return 1; }
@@ -138,11 +153,26 @@ export global StudioTheme {
         return StudioTheme.badge-neutral;
     }
 
+    public pure function latency-border(level: int) -> color {
+        if level == 1 { return StudioTheme.accent-border; }
+        if level == 2 { return StudioTheme.green-border; }
+        if level == 3 { return StudioTheme.amber-border; }
+        if level == 4 { return StudioTheme.red-border; }
+        return StudioTheme.border;
+    }
+
+    public pure function latency-bars(level: int) -> int {
+        if level == 2 { return 5; }
+        if level == 3 { return 3; }
+        if level == 4 { return 1; }
+        return 0;
+    }
+
     public pure function tab-title(tab: int) -> string {
-        if tab == 1 { return "配置与分流"; }
-        if tab == 2 { return "数据与日志"; }
-        if tab == 3 { return "设置"; }
-        return "Naive UoT";
+        if tab == 1 { return "CONFIG"; }
+        if tab == 2 { return "TELEMETRY"; }
+        if tab == 3 { return "SETTINGS"; }
+        return "NAIVE UOT";
     }
 }
 

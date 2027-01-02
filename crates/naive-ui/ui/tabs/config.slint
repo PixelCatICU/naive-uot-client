@@ -1,6 +1,15 @@
 import { ComboBox, LineEdit, TextEdit } from "std-widgets.slint";
 import { RuleRow, StudioTheme } from "../theme.slint";
-import { GroupedCard, Hairline, IconChevron, MacButton } from "../components.slint";
+import {
+    GroupedCard,
+    Hairline,
+    IconChevron,
+    InsetReadoutBar,
+    MacButton,
+    MiniBadge,
+    SectionHeader,
+    SignalBars,
+} from "../components.slint";
 
 export component ConfigTab inherits VerticalLayout {
     in property <bool> compact: false;
@@ -28,7 +37,11 @@ export component ConfigTab inherits VerticalLayout {
     alignment: start;
     spacing: 10px;
 
-    // 1. Single Compact Routing Mode Select Card
+    // 1. [01] 路由策略
+    SectionHeader {
+        index: "[01]";
+        title: "路由策略";
+    }
     GroupedCard {
         VerticalLayout {
             HorizontalLayout {
@@ -84,23 +97,26 @@ export component ConfigTab inherits VerticalLayout {
 
             Rectangle { height: 1px; background: StudioTheme.divider; }
 
-            Rectangle {
-                background: StudioTheme.card-inset;
+            if !root.compact: HorizontalLayout {
+                padding: 8px;
+                InsetReadoutBar {
+                    horizontal-stretch: 1;
+                    text: root.rule-summary;
+                    accent-color: StudioTheme.blue;
+                    text-color: StudioTheme.text-secondary;
+                }
+            }
+            if root.compact: VerticalLayout {
+                padding: 8px;
+                spacing: 6px;
+                InsetReadoutBar {
+                    text: root.rule-summary;
+                    accent-color: StudioTheme.blue;
+                    text-color: StudioTheme.text-secondary;
+                }
                 HorizontalLayout {
-                    padding-left: 12px;
-                    padding-right: 12px;
-                    padding-top: 6px;
-                    padding-bottom: 6px;
-                    spacing: 8px;
-                    Text {
-                        text: root.rule-summary;
-                        color: StudioTheme.text-secondary;
-                        font-size: 11px;
-                        wrap: word-wrap;
-                        horizontal-stretch: 1;
-                        vertical-alignment: center;
-                    }
-                    if root.compact: MacButton {
+                    alignment: end;
+                    MacButton {
                         label: "热重载";
                         small: true;
                         clicked => { root.reload-rules(); }
@@ -110,16 +126,24 @@ export component ConfigTab inherits VerticalLayout {
         }
     }
 
-    // 2. Compact 8 Remote Rulesets List
+    // 2. [02] 远程规则库
     HorizontalLayout {
-        padding-left: 3px;
-        padding-right: 3px;
-        spacing: 8px;
+        padding-left: 2px;
+        padding-right: 2px;
+        spacing: 6px;
+        Text {
+            text: "[02]";
+            color: StudioTheme.text-tertiary;
+            font-size: 10.5px;
+            font-weight: 700;
+            vertical-alignment: center;
+            horizontal-stretch: 0;
+        }
         Text {
             text: "远程规则库 (热重载不断网)";
             color: StudioTheme.text-secondary;
-            font-size: 11.5px;
-            font-weight: 600;
+            font-size: 11px;
+            font-weight: 700;
             vertical-alignment: center;
             horizontal-stretch: 1;
             overflow: elide;
@@ -155,10 +179,29 @@ export component ConfigTab inherits VerticalLayout {
                         min-width: 0px;
                         overflow: elide;
                     }
+                    VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 0;
+                        SignalBars {
+                            lit: (r.entries == "" || r.entries == "0") ? 1 : 5;
+                            tone: (r.entries == "" || r.entries == "0") ? StudioTheme.amber : StudioTheme.green;
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 0;
+                        MiniBadge {
+                            label: r.entries + " 条";
+                            text-color: (r.entries == "" || r.entries == "0") ? StudioTheme.amber : StudioTheme.green;
+                            bg-color: (r.entries == "" || r.entries == "0") ? StudioTheme.amber-soft : StudioTheme.green-soft;
+                            border-color: (r.entries == "" || r.entries == "0") ? StudioTheme.amber-border : StudioTheme.green-border;
+                        }
+                    }
                     Text {
-                        text: r.entries + " 条 · " + r.updated-at;
+                        text: r.updated-at;
                         color: StudioTheme.text-tertiary;
-                        font-size: 10.5px;
+                        font-size: 10px;
+                        font-weight: 600;
                         vertical-alignment: center;
                         horizontal-stretch: 0;
                     }
@@ -193,20 +236,43 @@ export component ConfigTab inherits VerticalLayout {
                     padding-bottom: 7px;
                     spacing: 6px;
 
-                    VerticalLayout {
-                        spacing: 1px;
-                        Text {
-                            text: r.label;
-                            color: StudioTheme.text-primary;
-                            font-size: 12.5px;
-                            font-weight: 500;
-                            wrap: word-wrap;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            min-width: 0px;
+                            spacing: 2px;
+                            Text {
+                                text: r.label;
+                                color: StudioTheme.text-primary;
+                                font-size: 12px;
+                                font-weight: 600;
+                                wrap: word-wrap;
+                            }
+                            HorizontalLayout {
+                                spacing: 5px;
+                                MiniBadge {
+                                    label: r.entries + " 条";
+                                    text-color: (r.entries == "" || r.entries == "0") ? StudioTheme.amber : StudioTheme.green;
+                                    bg-color: (r.entries == "" || r.entries == "0") ? StudioTheme.amber-soft : StudioTheme.green-soft;
+                                    border-color: (r.entries == "" || r.entries == "0") ? StudioTheme.amber-border : StudioTheme.green-border;
+                                }
+                                Text {
+                                    text: r.updated-at;
+                                    color: StudioTheme.text-tertiary;
+                                    font-size: 10px;
+                                    vertical-alignment: center;
+                                }
+                                Rectangle { horizontal-stretch: 1; background: transparent; }
+                            }
                         }
-                        Text {
-                            text: "条目: " + r.entries + " · 更新: " + r.updated-at;
-                            color: StudioTheme.text-secondary;
-                            font-size: 10.5px;
-                            wrap: word-wrap;
+                        VerticalLayout {
+                            alignment: center;
+                            horizontal-stretch: 0;
+                            SignalBars {
+                                lit: (r.entries == "" || r.entries == "0") ? 1 : 5;
+                                tone: (r.entries == "" || r.entries == "0") ? StudioTheme.amber : StudioTheme.green;
+                            }
                         }
                     }
                     HorizontalLayout {
@@ -230,7 +296,11 @@ export component ConfigTab inherits VerticalLayout {
         }
     }
 
-    // 3. Single Custom Rules Card (ComboBox selector + 1 shared TextEdit + Collapsible Remote URLs)
+    // 3. [03] 自定义规则
+    SectionHeader {
+        index: "[03]";
+        title: "自定义规则";
+    }
     GroupedCard {
         VerticalLayout {
             HorizontalLayout {
@@ -241,7 +311,7 @@ export component ConfigTab inherits VerticalLayout {
                 spacing: 8px;
 
                 Text {
-                    text: "自定义规则";
+                    text: "域名 / CIDR 名单";
                     color: StudioTheme.text-primary;
                     font-size: 12.5px;
                     font-weight: 600;

@@ -12,6 +12,24 @@
 
 ---
 
+## 界面预览
+
+> 采用 **U60 工业硬件遥测** 视觉语言（暖黑曜石深色 + 暖哑光纸浅色双主题），集成 24×8 OLED 点阵实时速率波形、6 段 LED 信号条、28 段健康度仪表与等宽索引排版。
+
+### 桌面端 · 首页与实时遥测（深色）
+![Naive UoT 桌面端首页深色主题](docs/screenshots/desktop-home.png)
+
+### 桌面端 · 实时遥测、三路诊断与日志（深色）
+![Naive UoT 桌面端数据与日志](docs/screenshots/desktop-data.png)
+
+### Android 移动端 · 三栏总览（深色）
+![Naive UoT Android 移动端三栏展示](docs/screenshots/mobile-showcase.png)
+
+### 桌面端 · 暖哑光纸浅色主题
+![Naive UoT 桌面端浅色主题](docs/screenshots/desktop-light.png)
+
+---
+
 ## 核心特性
 
 | 模块 | 说明 |

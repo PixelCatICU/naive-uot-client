@@ -272,6 +272,43 @@ mod tests {
         win.set_naive_running(true);
         win.set_active_node_label("HK-Premium-UoT".into());
         win.set_traffic_summary("↑ 12.40 MiB   ↓ 184.62 MiB".into());
+        win.set_live_down_val("83.40".into());
+        win.set_live_down_unit("MB/s".into());
+        win.set_live_up_val("12.60".into());
+        win.set_live_up_unit("MB/s".into());
+        let sample_wave: Vec<SpeedSample> = [
+            (2, 1),
+            (4, 1),
+            (3, 1),
+            (5, 2),
+            (7, 2),
+            (6, 1),
+            (4, 1),
+            (3, 1),
+            (5, 2),
+            (8, 2),
+            (7, 3),
+            (5, 2),
+            (4, 1),
+            (6, 2),
+            (5, 1),
+            (3, 1),
+            (4, 2),
+            (6, 2),
+            (8, 3),
+            (7, 2),
+            (5, 2),
+            (6, 1),
+            (4, 1),
+            (7, 2),
+        ]
+        .into_iter()
+        .map(|(down_level, up_level)| SpeedSample {
+            down_level,
+            up_level,
+        })
+        .collect();
+        win.set_speed_samples(ModelRc::from(Rc::new(VecModel::from(sample_wave))));
         win.set_stat_upload("12.40 MiB".into());
         win.set_stat_download("184.62 MiB".into());
         win.set_stat_conns("TCP 14 · UDP 3".into());
@@ -381,13 +418,23 @@ mod tests {
         if let Some(ref dir) = dump_dir {
             let _ = std::fs::create_dir_all(dir);
         }
+        let scale: u32 = std::env::var("SLINT_SCALE")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .map(|v: u32| v.clamp(1, 3))
+            .unwrap_or(1);
+        sw_window.dispatch_event(slint::platform::WindowEvent::ScaleFactorChanged {
+            scale_factor: scale as f32,
+        });
 
         let render_shot = |name: &str, w: u32, h: u32, expect_dark: bool| {
-            sw_window.set_size(PhysicalSize::new(w, h));
+            let pw = w * scale;
+            let ph = h * scale;
+            sw_window.set_size(PhysicalSize::new(pw, ph));
             slint::platform::update_timers_and_animations();
-            let mut buf = vec![Rgb8Pixel::new(0, 0, 0); (w * h) as usize];
+            let mut buf = vec![Rgb8Pixel::new(0, 0, 0); (pw * ph) as usize];
             sw_window.draw_if_needed(|renderer| {
-                renderer.render(&mut buf, w as usize);
+                renderer.render(&mut buf, pw as usize);
             });
             assert!(
                 buf.iter().any(|p| p.r > 15 || p.g > 15 || p.b > 15),
@@ -397,17 +444,17 @@ mod tests {
                 assert!(
                     buf.iter()
                         .any(|p| p.r >= 12 && p.r <= 36 && p.g >= 12 && p.g <= 36),
-                    "rendered dark frame {name} should use libraries.dev obsidian studio dark palette"
+                    "rendered dark frame {name} should use U60 warm obsidian dark palette"
                 );
             } else {
                 assert!(
-                    buf.iter().any(|p| p.r >= 245 && p.g >= 245 && p.b >= 245),
-                    "rendered light frame {name} should use libraries.dev paper light palette"
+                    buf.iter().any(|p| p.r >= 238 && p.g >= 236 && p.b >= 230),
+                    "rendered light frame {name} should use U60 warm matte paper light palette"
                 );
             }
             if let Some(ref dir) = dump_dir {
-                let mut ppm = format!("P6\n{w} {h}\n255\n").into_bytes();
-                ppm.reserve((w * h * 3) as usize);
+                let mut ppm = format!("P6\n{pw} {ph}\n255\n").into_bytes();
+                ppm.reserve((pw * ph * 3) as usize);
                 for p in &buf {
                     ppm.push(p.r);
                     ppm.push(p.g);
@@ -473,7 +520,7 @@ mod tests {
         assert_eq!(win.get_form_host_ip().as_str(), "");
         assert!(!win.get_show_add_drawer());
 
-        // Desktop 720x540 — libraries.dev Light Studio Mode (Home + Edit Drawer + Config + Data + Settings)
+        // Desktop 720x540 — U60 Light Matte Paper Mode (Home + Edit Drawer + Config + Data + Settings)
         win.set_is_android(false);
         win.set_opt_show_tray_speed(true);
         win.set_theme_mode(1);
@@ -500,7 +547,7 @@ mod tests {
         render_shot("desktop_light_720_tab3_settings", 720, 540, false);
         render_shot("desktop_light_720_tab3_settings_full", 720, 1020, false);
 
-        // Desktop 720x540 — libraries.dev Dark Studio Mode (Home + Edit Drawer + Config + Data + Settings)
+        // Desktop 720x540 — U60 Dark Obsidian Mode (Home + Edit Drawer + Config + Data + Settings)
         win.set_theme_mode(2);
         assert!(win.get_is_dark());
         win.set_active_tab(0);
@@ -551,6 +598,15 @@ mod tests {
         win.set_active_tab(0);
         win.set_selected_detail_id("n2".into());
         render_shot("mobile_dark_360_tab0_home", 360, 680, true);
+
+        win.set_active_tab(1);
+        render_shot("mobile_dark_360_tab1_config", 360, 680, true);
+
+        win.set_active_tab(2);
+        render_shot("mobile_dark_360_tab2_data", 360, 680, true);
+
+        win.set_active_tab(3);
+        render_shot("mobile_dark_360_tab3_settings", 360, 680, true);
 
         // Verify immediate persistence of `toggle-close-to-tray` without calling `save-settings`
         let tmp_dir = std::env::temp_dir().join(format!(
